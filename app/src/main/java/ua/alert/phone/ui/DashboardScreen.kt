@@ -373,7 +373,10 @@ fun DashboardScreen() {
         RegionPickerDialog(
             currentRegion = selectedRegion,
             regionsTree = regionsTree,
-            isLoading = regionsSource.isLoading,
+            regionsSource = regionsSource,
+            onRetryLoadRegions = {
+                scope.launch { backendClient.fetchRegionsFromBackend(forceRefresh = true) }
+            },
             onDismiss = { showRegionSheet = false },
             onRegionSelected = { newConfig ->
                 showRegionSheet = false

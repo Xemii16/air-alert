@@ -62,20 +62,20 @@ data class WearSemanticPalette(
 fun wearAlertPaletteFor(dangerLevel: DangerLevel): WearSemanticPalette {
     return when (dangerLevel) {
         DangerLevel.RED -> WearSemanticPalette(
-            centerGlow = Color(0xFF5C0A0C),
-            badgeColor = Color(0xFFB31B1B),
+            centerGlow = Color(0xFF7A0C12),
+            badgeColor = Color(0xFFD32F2F),
             onBadge = Color(0xFFFFFFFF),
-            titleColor = Color(0xFFFFD8D6),
+            titleColor = Color(0xFFFFD6D4),
             buttonContainer = Color(0xFFFF5449),
             buttonContent = Color(0xFF3B0002)
         )
         DangerLevel.YELLOW -> WearSemanticPalette(
-            centerGlow = Color(0xFF4D2B00),
-            badgeColor = Color(0xFF9E5A00),
-            onBadge = Color(0xFFFFFFFF),
-            titleColor = Color(0xFFFFE5C2),
-            buttonContainer = Color(0xFFFFB74D),
-            buttonContent = Color(0xFF361C00)
+            centerGlow = Color(0xFF664800),
+            badgeColor = Color(0xFFFFC107),
+            onBadge = Color(0xFF2B1B00),
+            titleColor = Color(0xFFFFEB99),
+            buttonContainer = Color(0xFFFFD54F),
+            buttonContent = Color(0xFF2B1B00)
         )
         DangerLevel.GREEN -> WearSemanticPalette(
             centerGlow = Color(0xFF003B23),

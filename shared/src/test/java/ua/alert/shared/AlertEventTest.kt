@@ -162,9 +162,80 @@ class AlertEventTest {
         )
         assertEquals("669", config.activeRegionId)
         assertEquals("Ірпінська територіальна громада", config.activeRegionName)
-        assertEquals(listOf("14", "64", "669"), config.allSubscribedIds())
+        assertEquals(listOf("669"), config.allSubscribedIds())
 
         val parsed = SelectedRegionConfig.fromJson(config.toJson())
-        assertEquals(config, parsed)
+        assertEquals(config.activeRegionId, parsed.activeRegionId)
+        assertEquals(config.activeRegionName, parsed.activeRegionName)
+        assertEquals(config.fullBreadcrumb, parsed.fullBreadcrumb)
+        assertEquals(listOf("669"), parsed.allSubscribedIds())
+    }
+
+    @Test
+    fun testDeepRegionPathSelectionAndParsing() {
+        val rawTreeJson = """
+            {
+              "states": [
+                {
+                  "regionId": "8",
+                  "regionName": "Волинська область",
+                  "regionType": "State",
+                  "regionChildIds": [
+                    null,
+                    {
+                      "regionId": "40",
+                      "regionName": "Луцький район",
+                      "regionType": "District",
+                      "regionChildIds": [
+                        {
+                          "regionId": "1001",
+                          "regionName": "Луцька територіальна громада",
+                          "regionType": "Community",
+                          "regionChildIds": [
+                            {
+                              "regionId": "1002",
+                              "regionName": "м. Луцьк",
+                              "regionType": "CityOrVillage",
+                              "regionChildIds": [
+                                {
+                                  "regionId": "1003",
+                                  "regionName": "Центральний район",
+                                  "regionType": "CityDistrict",
+                                  "regionChildIds": []
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val states = RegionNode.parseStatesListOrEmpty(rawTreeJson)
+        assertEquals(1, states.size)
+        val state = states[0]
+        val district = state.regionChildIds[0]
+        val community = district.regionChildIds[0]
+        val city = community.regionChildIds[0]
+        val cityDistrict = city.regionChildIds[0]
+
+        val deepConfig = SelectedRegionConfig.fromPath(listOf(state, district, community, city, cityDistrict))
+        assertEquals("1003", deepConfig.activeRegionId)
+        assertEquals("Центральний район", deepConfig.activeRegionName)
+        assertEquals(
+            "Волинська область • Луцький район • Луцька територіальна громада • м. Луцьк • Центральний район",
+            deepConfig.fullBreadcrumb
+        )
+        assertEquals(listOf("1003"), deepConfig.allSubscribedIds())
+
+        val reparsed = SelectedRegionConfig.fromJson(deepConfig.toJson())
+        assertEquals("1003", reparsed.activeRegionId)
+        assertEquals("Центральний район", reparsed.activeRegionName)
+        assertEquals(5, reparsed.resolvedPath().size)
+        assertEquals(listOf("1003"), reparsed.allSubscribedIds())
     }
 }

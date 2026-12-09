@@ -9,15 +9,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
@@ -35,7 +32,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.wear.compose.foundation.ScrollInfoProvider
 import androidx.wear.compose.material3.AppScaffold
 import androidx.wear.compose.material3.Icon
 import androidx.wear.compose.material3.MaterialTheme
@@ -181,110 +177,95 @@ fun WearAlertStatusScreen() {
         DangerLevel.GREEN
     }
     val palette = rememberWearAlertPalette(statusDanger)
-    val scrollState = rememberScrollState()
-    val scrollInfoProvider = remember(scrollState) { ScrollInfoProvider(scrollState) }
-
-    val statusBody: @Composable (PaddingValues) -> Unit = { contentPadding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.radialGradient(
-                        colors = listOf(palette.centerGlow.copy(alpha = 0.72f), Color.Black),
-                        radius = 380f
-                    )
-                )
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .verticalScroll(scrollState)
-                    .padding(
-                        top = contentPadding.calculateTopPadding() + 6.dp,
-                        bottom = contentPadding.calculateBottomPadding() + 10.dp,
-                        start = if (isLargeWatch) 20.dp else 14.dp,
-                        end = if (isLargeWatch) 20.dp else 14.dp
-                    ),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
-            ) {
-                WearExpressivePolygonBadge(
-                    vertices = when {
-                        isAlertActive && statusDanger == DangerLevel.RED -> 10
-                        isAlertActive && statusDanger == DangerLevel.YELLOW -> 8
-                        else -> 0
-                    },
-                    color = palette.badgeColor,
-                    modifier = Modifier.size(if (isLargeWatch) 48.dp else 40.dp)
-                ) {
-                    Icon(
-                        imageVector = when {
-                            isAlertActive && statusDanger == DangerLevel.YELLOW -> WearIcons.Warning
-                            isAlertActive -> WearIcons.AlertActive
-                            else -> WearIcons.ShieldCheck
-                        },
-                        contentDescription = null,
-                        tint = palette.onBadge,
-                        modifier = Modifier.size(if (isLargeWatch) 24.dp else 20.dp)
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(6.dp))
-
-                Text(
-                    text = activeAlert?.takeIf { it.isActive }?.title ?: "Тривоги немає",
-                    style = if (isLargeWatch) {
-                        MaterialTheme.typography.titleMedium
-                    } else {
-                        MaterialTheme.typography.titleSmall
-                    },
-                    fontWeight = FontWeight.Bold,
-                    color = palette.titleColor,
-                    textAlign = TextAlign.Center,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-
-                Spacer(modifier = Modifier.height(2.dp))
-
-                Text(
-                    text = resolveDisplayRegion(activeAlert, regionName),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                val currentActive = activeAlert
-                if (isAlertActive && currentActive != null) {
-                    Spacer(modifier = Modifier.height(6.dp))
-                    WearActiveReasonsList(alert = currentActive)
-                }
-
-                if (isRinging || isAlertActive) {
-                    Spacer(modifier = Modifier.height(8.dp))
-                    WearDismissButton(
-                        palette = palette,
-                        onClick = { AlertAlarmService.dismissNotificationFromWatch(context) },
-                        isLargeWatch = isLargeWatch
-                    )
-                }
-            }
-        }
-    }
 
     AppScaffold(timeText = { TimeText() }) {
-        if (isRinging || isAlertActive) {
-            ScreenScaffold(
-                scrollInfoProvider = scrollInfoProvider
-            ) { contentPadding ->
-                statusBody(contentPadding)
-            }
-        } else {
-            ScreenScaffold { contentPadding ->
-                statusBody(contentPadding)
+        ScreenScaffold { contentPadding ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.radialGradient(
+                            colors = listOf(palette.centerGlow.copy(alpha = 0.72f), Color.Black),
+                            radius = 380f
+                        )
+                    )
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxSize(),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .padding(
+                                top = contentPadding.calculateTopPadding() + 6.dp,
+                                bottom = if (isRinging) 4.dp else contentPadding.calculateBottomPadding() + 6.dp,
+                                start = if (isLargeWatch) 20.dp else 14.dp,
+                                end = if (isLargeWatch) 20.dp else 14.dp
+                            ),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        WearExpressivePolygonBadge(
+                            vertices = when {
+                                isAlertActive && statusDanger == DangerLevel.RED -> 10
+                                isAlertActive && statusDanger == DangerLevel.YELLOW -> 8
+                                else -> 0
+                            },
+                            color = palette.badgeColor,
+                            modifier = Modifier.size(if (isLargeWatch) 48.dp else 40.dp)
+                        ) {
+                            Icon(
+                                imageVector = when {
+                                    isAlertActive && statusDanger == DangerLevel.YELLOW -> WearIcons.Warning
+                                    isAlertActive -> WearIcons.AlertActive
+                                    else -> WearIcons.ShieldCheck
+                                },
+                                contentDescription = null,
+                                tint = palette.onBadge,
+                                modifier = Modifier.size(if (isLargeWatch) 24.dp else 20.dp)
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(6.dp))
+
+                        Text(
+                            text = wearDangerLevelTitle(statusDanger),
+                            style = if (isLargeWatch) {
+                                MaterialTheme.typography.titleMedium
+                            } else {
+                                MaterialTheme.typography.titleSmall
+                            },
+                            fontWeight = FontWeight.Bold,
+                            color = palette.titleColor,
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+
+                        Spacer(modifier = Modifier.height(2.dp))
+
+                        Text(
+                            text = resolveDisplayRegion(activeAlert, regionName),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    if (isRinging) {
+                        WearDismissEdgeButton(
+                            palette = palette,
+                            onClick = { AlertAlarmService.dismissNotificationFromWatch(context) },
+                            isLargeWatch = isLargeWatch,
+                            gestureId = "dismiss_status_alert"
+                        )
+                    }
+                }
             }
         }
     }

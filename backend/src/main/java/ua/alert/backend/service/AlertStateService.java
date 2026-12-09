@@ -118,13 +118,26 @@ public class AlertStateService {
                     if (isIgnoredAlarmType(alarmType)) {
                         continue;
                     }
-                    String defaultLevel = ("CHEMICAL".equals(alarmType) || "NUCLEAR".equals(alarmType))
-                            ? "Yellow"
-                            : "Red";
-                    String created = dto.getLastUpdate() != null ? dto.getLastUpdate()
-                            : (dto.getStartDate() != null ? dto.getStartDate() : "");
-                    grouped.computeIfAbsent(alarmType, k -> new ArrayList<>())
-                            .add(new ActiveAlertLevelDto(defaultLevel, "", created, alarmType, regionId));
+                    if (dto.getActiveAlertLevels() != null && !dto.getActiveAlertLevels().isEmpty()) {
+                        for (ActiveAlertLevelDto item : dto.getActiveAlertLevels()) {
+                            if (item == null) {
+                                continue;
+                            }
+                            ActiveAlertLevelDto contextual = item.withContext(regionId, alarmType);
+                            if (!isIgnoredAlarmType(contextual.getAlarmType())) {
+                                grouped.computeIfAbsent(alarmType, k -> new ArrayList<>()).add(contextual);
+                            }
+                        }
+                    } else {
+                        String level = (dto.getAlertLevel() != null && !dto.getAlertLevel().isBlank())
+                                ? ActiveAlertLevelDto.normalizeAlertLevel(dto.getAlertLevel())
+                                : (("CHEMICAL".equals(alarmType) || "NUCLEAR".equals(alarmType)) ? "Yellow" : "Red");
+                        String reason = dto.getReason() != null ? dto.getReason().trim() : "";
+                        String created = dto.getLastUpdate() != null ? dto.getLastUpdate()
+                                : (dto.getStartDate() != null ? dto.getStartDate() : "");
+                        grouped.computeIfAbsent(alarmType, k -> new ArrayList<>())
+                                .add(new ActiveAlertLevelDto(level, reason, created, alarmType, regionId));
+                    }
                 }
             }
 
@@ -136,6 +149,10 @@ public class AlertStateService {
                 snapshotsByRegionAndType.put(regionId, map);
             }
         }
+    }
+
+    public RegionAlertSnapshot getSnapshotForRegion(String regionId, String resolvedRegionName) {
+        return buildRegionSnapshot(regionId, resolvedRegionName, null);
     }
 
     public RegionAlertSnapshot getAggregatedSnapshotForLineage(String regionId, String resolvedRegionName) {

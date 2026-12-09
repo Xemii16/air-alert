@@ -28,6 +28,8 @@ public class RegionHierarchyService {
     private volatile Map<String, RegionViewModel> regionById = Collections.emptyMap();
     private volatile Map<String, String> parentById = Collections.emptyMap();
     private volatile Map<String, Set<String>> descendantsById = Collections.emptyMap();
+    private volatile boolean liveFromApi = false;
+    private volatile String lastSyncError = null;
 
     public RegionHierarchyService(UkraineAlarmApiClient apiClient) {
         this.apiClient = apiClient;
@@ -36,6 +38,10 @@ public class RegionHierarchyService {
     @PostConstruct
     public void initDefaultHierarchy() {
         indexHierarchy(buildDefaultRegionsHierarchy());
+        liveFromApi = false;
+        if (!apiClient.isConfigured()) {
+            lastSyncError = "UKRAINE_ALARM_API_TOKEN is not configured on backend";
+        }
         log.info("Loaded {} default Ukrainian administrative regions; live sync will run after startup", regionById.size());
     }
 
@@ -46,12 +52,30 @@ public class RegionHierarchyService {
         }
     }
 
-    public void refreshHierarchy() {
+    public boolean isLiveFromApi() {
+        return liveFromApi;
+    }
+
+    public String getLastSyncError() {
+        return lastSyncError;
+    }
+
+    public boolean refreshHierarchy() {
+        if (!apiClient.isConfigured()) {
+            lastSyncError = "UKRAINE_ALARM_API_TOKEN is not configured on backend";
+            liveFromApi = false;
+            return false;
+        }
         RegionsViewModel fetched = apiClient.fetchRegions();
         if (fetched != null && fetched.getStates() != null && !fetched.getStates().isEmpty()) {
             indexHierarchy(fetched);
+            liveFromApi = true;
+            lastSyncError = null;
             log.info("Indexed {} live Ukrainian administrative regions from UkraineAlarm API", regionById.size());
+            return true;
         }
+        lastSyncError = "Failed to fetch /api/v3/regions from api.ukrainealarm.com (check UKRAINE_ALARM_API_TOKEN)";
+        return false;
     }
 
     public synchronized void indexHierarchy(RegionsViewModel viewModel) {

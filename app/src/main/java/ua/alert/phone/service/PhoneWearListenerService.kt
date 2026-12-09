@@ -12,7 +12,8 @@ class PhoneWearListenerService : WearableListenerService() {
 
         when (messageEvent.path) {
             ProtocolConstants.PATH_DISMISS_ALERT -> {
-                Log.d(TAG, "Received dismiss acknowledgement from watch.")
+                Log.d(TAG, "Received dismiss acknowledgement from watch; stopping phone vibration & notification.")
+                PhoneAlertAlarmService.stopFromWatchDismiss(applicationContext)
             }
             else -> {
                 Log.d(TAG, "Received message from watch: ${messageEvent.path}")

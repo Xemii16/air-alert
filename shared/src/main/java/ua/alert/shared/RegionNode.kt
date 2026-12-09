@@ -3,24 +3,75 @@ package ua.alert.shared
 import org.json.JSONArray
 import org.json.JSONObject
 
+data class RegionPathEntry(
+    val regionId: String,
+    val regionName: String,
+    val regionType: String = ""
+) {
+    fun toJsonObject(): JSONObject {
+        return JSONObject().apply {
+            put("regionId", regionId)
+            put("regionName", regionName)
+            if (regionType.isNotBlank()) put("regionType", regionType)
+        }
+    }
+
+    companion object {
+        fun fromJsonObject(obj: JSONObject): RegionPathEntry? {
+            val id = obj.optString("regionId", "").trim()
+            val name = obj.optString("regionName", "").trim()
+            if (id.isEmpty() || name.isEmpty()) return null
+            val type = obj.optString("regionType", "").trim()
+            return RegionPathEntry(regionId = id, regionName = name, regionType = type)
+        }
+    }
+}
+
+fun regionTypeUkrainianLabel(regionType: String): String {
+    return when (regionType.trim().uppercase()) {
+        "STATE" -> "Область"
+        "DISTRICT" -> "Район"
+        "COMMUNITY" -> "Громада"
+        "CITYORVILLAGE" -> "Населений пункт"
+        "CITYDISTRICT" -> "Район міста"
+        else -> "Регіон"
+    }
+}
+
 data class SelectedRegionConfig(
     val stateId: String = "31",
     val stateName: String = "м. Київ",
     val districtId: String? = null,
     val districtName: String? = null,
     val communityId: String? = null,
-    val communityName: String? = null
+    val communityName: String? = null,
+    val path: List<RegionPathEntry> = emptyList()
 ) {
+    fun resolvedPath(): List<RegionPathEntry> {
+        if (path.isNotEmpty()) return path
+        return buildList {
+            add(RegionPathEntry(regionId = stateId, regionName = stateName, regionType = "State"))
+            if (!districtId.isNullOrBlank() && !districtName.isNullOrBlank()) {
+                add(RegionPathEntry(regionId = districtId, regionName = districtName, regionType = "District"))
+            }
+            if (!communityId.isNullOrBlank() && !communityName.isNullOrBlank()) {
+                add(RegionPathEntry(regionId = communityId, regionName = communityName, regionType = "Community"))
+            }
+        }
+    }
+
     val activeRegionId: String
-        get() = communityId ?: districtId ?: stateId
+        get() = resolvedPath().lastOrNull()?.regionId?.takeIf { it.isNotBlank() }
+            ?: communityId ?: districtId ?: stateId
 
     val activeRegionName: String
-        get() = communityName ?: districtName ?: stateName
+        get() = resolvedPath().lastOrNull()?.regionName?.takeIf { it.isNotBlank() }
+            ?: communityName ?: districtName ?: stateName
 
     val fullBreadcrumb: String
-        get() = listOfNotNull(stateName, districtName, communityName).distinct().joinToString(" • ")
+        get() = resolvedPath().map { it.regionName }.distinct().joinToString(" • ")
 
-    fun allSubscribedIds(): List<String> = listOfNotNull(stateId, districtId, communityId).distinct()
+    fun allSubscribedIds(): List<String> = listOf(activeRegionId)
 
     fun toJson(): String {
         val obj = JSONObject()
@@ -30,20 +81,66 @@ data class SelectedRegionConfig(
         if (districtName != null) obj.put("districtName", districtName)
         if (communityId != null) obj.put("communityId", communityId)
         if (communityName != null) obj.put("communityName", communityName)
+        val resolved = resolvedPath()
+        if (resolved.isNotEmpty()) {
+            val pathArr = JSONArray()
+            for (entry in resolved) {
+                pathArr.put(entry.toJsonObject())
+            }
+            obj.put("path", pathArr)
+        }
         return obj.toString()
     }
 
     companion object {
+        fun fromPath(nodes: List<RegionNode>): SelectedRegionConfig {
+            if (nodes.isEmpty()) return SelectedRegionConfig()
+            val entries = nodes.map {
+                RegionPathEntry(
+                    regionId = it.regionId,
+                    regionName = it.regionName,
+                    regionType = it.regionType
+                )
+            }
+            val first = entries[0]
+            val second = entries.getOrNull(1)
+            val third = entries.getOrNull(2)
+            return SelectedRegionConfig(
+                stateId = first.regionId,
+                stateName = first.regionName,
+                districtId = second?.regionId,
+                districtName = second?.regionName,
+                communityId = third?.regionId,
+                communityName = third?.regionName,
+                path = entries
+            )
+        }
+
         fun fromJson(jsonStr: String): SelectedRegionConfig {
             return try {
                 val obj = JSONObject(jsonStr)
+                val pathArr = obj.optJSONArray("path")
+                val parsedPath = mutableListOf<RegionPathEntry>()
+                if (pathArr != null) {
+                    for (i in 0 until pathArr.length()) {
+                        val entryObj = pathArr.optJSONObject(i) ?: continue
+                        RegionPathEntry.fromJsonObject(entryObj)?.let { parsedPath.add(it) }
+                    }
+                }
+                val fallbackStateId = parsedPath.getOrNull(0)?.regionId ?: "31"
+                val fallbackStateName = parsedPath.getOrNull(0)?.regionName ?: "м. Київ"
                 SelectedRegionConfig(
-                    stateId = obj.optString("stateId", "31"),
-                    stateName = obj.optString("stateName", "м. Київ"),
-                    districtId = obj.optString("districtId", "").takeIf { it.isNotEmpty() },
-                    districtName = obj.optString("districtName", "").takeIf { it.isNotEmpty() },
-                    communityId = obj.optString("communityId", "").takeIf { it.isNotEmpty() },
+                    stateId = obj.optString("stateId", fallbackStateId),
+                    stateName = obj.optString("stateName", fallbackStateName),
+                    districtId = obj.optString("districtId", "").takeIf { it.isNotEmpty() }
+                        ?: parsedPath.getOrNull(1)?.regionId,
+                    districtName = obj.optString("districtName", "").takeIf { it.isNotEmpty() }
+                        ?: parsedPath.getOrNull(1)?.regionName,
+                    communityId = obj.optString("communityId", "").takeIf { it.isNotEmpty() }
+                        ?: parsedPath.getOrNull(2)?.regionId,
                     communityName = obj.optString("communityName", "").takeIf { it.isNotEmpty() }
+                        ?: parsedPath.getOrNull(2)?.regionName,
+                    path = parsedPath
                 )
             } catch (e: Exception) {
                 SelectedRegionConfig()
@@ -77,20 +174,25 @@ data class RegionNode(
             val children = mutableListOf<RegionNode>()
             if (childrenArr != null) {
                 for (i in 0 until childrenArr.length()) {
-                    children.add(fromJsonObject(childrenArr.getJSONObject(i)))
+                    val childObj = childrenArr.optJSONObject(i) ?: continue
+                    val parsedChild = fromJsonObject(childObj)
+                    if (parsedChild.regionId.isNotEmpty() && parsedChild.regionName.isNotEmpty()) {
+                        children.add(parsedChild)
+                    }
                 }
             }
             return RegionNode(
-                regionId = obj.optString("regionId", ""),
-                regionName = obj.optString("regionName", ""),
-                regionType = obj.optString("regionType", "State"),
+                regionId = obj.optString("regionId", "").trim(),
+                regionName = obj.optString("regionName", "").trim(),
+                regionType = obj.optString("regionType", "State").trim(),
                 regionChildIds = children
             )
         }
 
-        fun parseStatesList(jsonStr: String): List<RegionNode> {
+        fun parseStatesListOrEmpty(jsonStr: String): List<RegionNode> {
             return try {
                 val trimmed = jsonStr.trim()
+                if (trimmed.isEmpty()) return emptyList()
                 val arr = if (trimmed.startsWith("{")) {
                     JSONObject(trimmed).optJSONArray("states") ?: JSONArray()
                 } else {
@@ -98,12 +200,20 @@ data class RegionNode(
                 }
                 val result = mutableListOf<RegionNode>()
                 for (i in 0 until arr.length()) {
-                    result.add(fromJsonObject(arr.getJSONObject(i)))
+                    val stateObj = arr.optJSONObject(i) ?: continue
+                    val parsed = fromJsonObject(stateObj)
+                    if (parsed.regionId.isNotEmpty() && parsed.regionName.isNotEmpty()) {
+                        result.add(parsed)
+                    }
                 }
-                result.ifEmpty { defaultUkraineRegions() }
+                result
             } catch (e: Exception) {
-                defaultUkraineRegions()
+                emptyList()
             }
+        }
+
+        fun parseStatesList(jsonStr: String): List<RegionNode> {
+            return parseStatesListOrEmpty(jsonStr).ifEmpty { defaultUkraineRegions() }
         }
 
         /**

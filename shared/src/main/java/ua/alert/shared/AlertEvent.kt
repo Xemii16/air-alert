@@ -93,10 +93,11 @@ data class AlertEvent(
             val alarmType = obj.optString("alarmType", threat.apiCode).ifBlank { threat.apiCode }
             val levelsJson = obj.optJSONArray("activeAlertLevels")?.toString()
             val parsedLevels = ActiveAlertLevel.fromJsonArray(levelsJson, alarmType)
-            val danger = try {
-                DangerLevel.valueOf(obj.optString("dangerLevel", ""))
-            } catch (_: Exception) {
-                computeOverallDangerLevel(isActive, parsedLevels, threat)
+            val rawDanger = obj.optString("dangerLevel", "")
+            val danger = when {
+                !isActive -> DangerLevel.GREEN
+                rawDanger.isNotBlank() -> ActiveAlertLevel.parseDangerLevel(rawDanger)
+                else -> computeOverallDangerLevel(true, parsedLevels, threat)
             }
             return AlertEvent(
                 id = obj.optString("id", UUID.randomUUID().toString()),

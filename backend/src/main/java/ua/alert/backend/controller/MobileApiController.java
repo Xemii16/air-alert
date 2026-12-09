@@ -57,6 +57,7 @@ public class MobileApiController {
         response.put("status", "ok");
         response.put("apiVersion", 1);
         response.put("ukraineAlarmConfigured", apiClient.isConfigured());
+        response.put("regionsLiveFromApi", hierarchyService.isLiveFromApi());
         response.put("regionsCount", statesCount);
         response.put("timestamp", Instant.now().toString());
         if (challenge != null && !challenge.isBlank()) {
@@ -69,22 +70,27 @@ public class MobileApiController {
     public ResponseEntity<RegionsViewModel> getRegions(
             @org.springframework.web.bind.annotation.RequestParam(name = "refresh", defaultValue = "false") boolean refresh
     ) {
-        if (refresh && apiClient.isConfigured()) {
+        if ((refresh || !hierarchyService.isLiveFromApi()) && apiClient.isConfigured()) {
             hierarchyService.refreshHierarchy();
         }
-        return ResponseEntity.ok(hierarchyService.getRegionsTree());
+        ResponseEntity.BodyBuilder builder = ResponseEntity.ok()
+                .header("X-Regions-Source", hierarchyService.isLiveFromApi() ? "live" : "fallback");
+        if (!hierarchyService.isLiveFromApi() && hierarchyService.getLastSyncError() != null) {
+            builder.header("X-Regions-Error", hierarchyService.getLastSyncError());
+        }
+        return builder.body(hierarchyService.getRegionsTree());
     }
 
     @GetMapping("/alerts/{regionId}")
     public ResponseEntity<Map<String, Object>> getAlertStatus(@PathVariable String regionId) {
         String regionName = hierarchyService.getRegionName(regionId, null);
-        RegionAlertSnapshot snapshot = alertStateService.getAggregatedSnapshotForLineage(regionId, regionName);
+        RegionAlertSnapshot snapshot = alertStateService.getSnapshotForRegion(regionId, regionName);
 
         if (!snapshot.isActive() && apiClient.isConfigured()) {
             List<AlertRegionModel> live = apiClient.fetchAlertsForRegion(regionId);
             if (!live.isEmpty()) {
                 alertStateService.applyRestApiAlerts(regionId, live);
-                snapshot = alertStateService.getAggregatedSnapshotForLineage(regionId, regionName);
+                snapshot = alertStateService.getSnapshotForRegion(regionId, regionName);
             }
         }
 

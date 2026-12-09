@@ -58,10 +58,7 @@ class WearAlertListenerService : WearableListenerService() {
 
             ProtocolConstants.PATH_STOP_ALERT -> {
                 Log.i(TAG, "Received PATH_STOP_ALERT from phone. Stopping alarm service.")
-                val intent = Intent(this, AlertAlarmService::class.java).apply {
-                    action = AlertAlarmService.ACTION_STOP_FROM_PHONE
-                }
-                startService(intent)
+                AlertAlarmService.stopFromPhone(applicationContext)
             }
 
             ProtocolConstants.PATH_SYNC_SCHEDULE -> {

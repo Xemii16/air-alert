@@ -209,9 +209,10 @@ class AlertAlarmService : Service() {
         Log.i(TAG, "Stop command received from phone companion")
         autoDismissJob?.cancel()
         _isRinging.value = false
-        _activeAlert.value = null
         vibrator.stop()
+        stopOffBodyObservation()
         dismissForegroundAndNotification()
+        _closeFullScreenSignal.tryEmit(Unit)
         stopSelf()
     }
 
@@ -280,6 +281,11 @@ class AlertAlarmService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val levelTitle = when (event.dangerLevel) {
+            DangerLevel.YELLOW -> "Жовтий рівень"
+            DangerLevel.RED -> "Червоний рівень"
+            DangerLevel.GREEN -> event.title
+        }
         val reasons = event.displayReasons()
         val contentSummary = if (reasons.isNotEmpty()) {
             "${event.region} • ${reasons.joinToString(", ")}"
@@ -289,7 +295,7 @@ class AlertAlarmService : Service() {
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_dialog_alert)
-            .setContentTitle(event.title)
+            .setContentTitle(levelTitle)
             .setContentText(contentSummary)
             .setStyle(NotificationCompat.BigTextStyle().bigText(contentSummary))
             .setPriority(NotificationCompat.PRIORITY_MAX)
@@ -426,6 +432,25 @@ class AlertAlarmService : Service() {
 
         fun dismissNotificationFromWatch(context: Context) {
             stopRingingFromWatch(context)
+        }
+
+        fun stopFromPhone(context: Context) {
+            val appContext = context.applicationContext
+            _isRinging.value = false
+            AlertVibrator(appContext).stop()
+            val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.cancel(NOTIFICATION_ID)
+            _closeFullScreenSignal.tryEmit(Unit)
+            if (instance != null) {
+                val intent = Intent(appContext, AlertAlarmService::class.java).apply {
+                    action = ACTION_STOP_FROM_PHONE
+                }
+                try {
+                    appContext.startService(intent)
+                } catch (e: Exception) {
+                    Log.w(TAG, "Could not deliver ACTION_STOP_FROM_PHONE to service: ${e.message}")
+                }
+            }
         }
     }
 }

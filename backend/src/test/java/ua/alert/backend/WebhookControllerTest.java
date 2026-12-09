@@ -94,12 +94,15 @@ class WebhookControllerTest {
                 .andExpect(jsonPath("$.alertType").value("AIR"))
                 .andExpect(jsonPath("$.activeAlertLevels.length()").value(3));
 
-        // Child community 669 inherits state 14 snapshot
-        assertTrue(alertStateService.hasActiveAlertForRegion("669"));
-        Map<String, Object> pollAfterActivate = mobileApiController.getAlertStatus("669").getBody();
-        assertNotNull(pollAfterActivate);
-        assertEquals(true, pollAfterActivate.get("isActive"));
-        assertEquals("RED", pollAfterActivate.get("dangerLevel"));
+        // Exact selected region status checks: oblast 14 is RED while unrelated/exact child 669 is not inherited
+        Map<String, Object> pollStateAfterActivate = mobileApiController.getAlertStatus("14").getBody();
+        assertNotNull(pollStateAfterActivate);
+        assertEquals(true, pollStateAfterActivate.get("isActive"));
+        assertEquals("RED", pollStateAfterActivate.get("dangerLevel"));
+
+        Map<String, Object> pollChildExact = mobileApiController.getAlertStatus("669").getBody();
+        assertNotNull(pollChildExact);
+        assertEquals(false, pollChildExact.get("isActive"));
 
         // 2. Partial DEACTIVATE removes "Missile threat", leaving Yellow + one Red
         String partialDeactivateJson = """

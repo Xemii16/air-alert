@@ -96,6 +96,13 @@ class AirAlertFirebaseMessagingService : FirebaseMessagingService() {
             return
         }
 
+        when (watchAction) {
+            WatchAction.TRIGGER_ALARM -> PhoneAlertAlarmService.startAlert(applicationContext, alertEvent)
+            WatchAction.TRIGGER_CLEAR -> PhoneAlertAlarmService.showAllClear(applicationContext, alertEvent)
+            WatchAction.SYNC_PASSIVE -> PhoneAlertAlarmService.updateActiveNotificationIfRunning(applicationContext, alertEvent)
+            WatchAction.NONE -> Unit
+        }
+
         // Block on FCM's background worker thread until Wear OS delivery completes,
         // preventing FirebaseMessagingService.onDestroy() from cancelling the send mid-flight.
         runBlocking {

@@ -2,6 +2,7 @@ package ua.alert.backend.model;
 
 import com.fasterxml.jackson.annotation.JsonAlias;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import java.util.List;
 
 @JsonIgnoreProperties(ignoreUnknown = true)
 public class AlertDto {
@@ -17,6 +18,10 @@ public class AlertDto {
 
     @JsonAlias({"lastUpdate"})
     private String lastUpdate;
+
+    private String alertLevel;
+    private String reason;
+    private List<ActiveAlertLevelDto> activeAlertLevels;
 
     public AlertDto() {
     }
@@ -74,5 +79,29 @@ public class AlertDto {
 
     public void setLastUpdate(String lastUpdate) {
         this.lastUpdate = lastUpdate;
+    }
+
+    public String getAlertLevel() {
+        return alertLevel;
+    }
+
+    public void setAlertLevel(String alertLevel) {
+        this.alertLevel = alertLevel;
+    }
+
+    public String getReason() {
+        return reason;
+    }
+
+    public void setReason(String reason) {
+        this.reason = reason;
+    }
+
+    public List<ActiveAlertLevelDto> getActiveAlertLevels() {
+        return activeAlertLevels;
+    }
+
+    public void setActiveAlertLevels(List<ActiveAlertLevelDto> activeAlertLevels) {
+        this.activeAlertLevels = activeAlertLevels;
     }
 }
