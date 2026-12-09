@@ -1,10 +1,12 @@
 package ua.alert.backend.controller;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -28,10 +30,13 @@ import ua.alert.backend.service.RegionHierarchyService;
 @RequestMapping("/api/v1")
 public class MobileApiController {
 
+    private static final Duration ALERT_REST_FALLBACK_COOLDOWN = Duration.ofMinutes(3);
+
     private final RegionHierarchyService hierarchyService;
     private final AlertStateService alertStateService;
     private final UkraineAlarmApiClient apiClient;
     private final WebhookController webhookController;
+    private final ConcurrentHashMap<String, Instant> lastAlertRestPollByRegion = new ConcurrentHashMap<>();
 
     public MobileApiController(
             RegionHierarchyService hierarchyService,
@@ -57,6 +62,8 @@ public class MobileApiController {
         response.put("status", "ok");
         response.put("apiVersion", 1);
         response.put("ukraineAlarmConfigured", apiClient.isConfigured());
+        response.put("ukraineAlarmAuthRejected", apiClient.isAuthRejected());
+        response.put("ukraineAlarmRateLimited", apiClient.isRateLimited());
         response.put("regionsLiveFromApi", hierarchyService.isLiveFromApi());
         response.put("regionsCount", statesCount);
         response.put("timestamp", Instant.now().toString());
@@ -70,7 +77,7 @@ public class MobileApiController {
     public ResponseEntity<RegionsViewModel> getRegions(
             @org.springframework.web.bind.annotation.RequestParam(name = "refresh", defaultValue = "false") boolean refresh
     ) {
-        if ((refresh || !hierarchyService.isLiveFromApi()) && apiClient.isConfigured()) {
+        if ((refresh || !hierarchyService.isLiveFromApi()) && apiClient.canMakeRequest()) {
             hierarchyService.refreshHierarchy();
         }
         ResponseEntity.BodyBuilder builder = ResponseEntity.ok()
@@ -86,7 +93,8 @@ public class MobileApiController {
         String regionName = hierarchyService.getRegionName(regionId, null);
         RegionAlertSnapshot snapshot = alertStateService.getSnapshotForRegion(regionId, regionName);
 
-        if (!snapshot.isActive() && apiClient.isConfigured()) {
+        if (!snapshot.isActive() && apiClient.canMakeRequest() && shouldPollRestFallback(regionId)) {
+            lastAlertRestPollByRegion.put(regionId, Instant.now());
             List<AlertRegionModel> live = apiClient.fetchAlertsForRegion(regionId);
             if (!live.isEmpty()) {
                 alertStateService.applyRestApiAlerts(regionId, live);
@@ -148,5 +156,13 @@ public class MobileApiController {
         }
 
         return webhookController.processValidatedPayload(simulated);
+    }
+
+    private boolean shouldPollRestFallback(String regionId) {
+        Instant lastPoll = lastAlertRestPollByRegion.get(regionId);
+        if (lastPoll == null) {
+            return true;
+        }
+        return Duration.between(lastPoll, Instant.now()).compareTo(ALERT_REST_FALLBACK_COOLDOWN) >= 0;
     }
 }

@@ -66,6 +66,14 @@ public class RegionHierarchyService {
             liveFromApi = false;
             return false;
         }
+        if (apiClient.isAuthRejected()) {
+            lastSyncError = "UkraineAlarm API rejected UKRAINE_ALARM_API_TOKEN (401/403)";
+            return false;
+        }
+        if (apiClient.isRateLimited()) {
+            lastSyncError = "UkraineAlarm API rate limited (429); retry in " + apiClient.getRateLimitRemainingSeconds() + "s";
+            return false;
+        }
         RegionsViewModel fetched = apiClient.fetchRegions();
         if (fetched != null && fetched.getStates() != null && !fetched.getStates().isEmpty()) {
             indexHierarchy(fetched);
@@ -74,7 +82,13 @@ public class RegionHierarchyService {
             log.info("Indexed {} live Ukrainian administrative regions from UkraineAlarm API", regionById.size());
             return true;
         }
-        lastSyncError = "Failed to fetch /api/v3/regions from api.ukrainealarm.com (check UKRAINE_ALARM_API_TOKEN)";
+        if (apiClient.isAuthRejected()) {
+            lastSyncError = "UkraineAlarm API rejected UKRAINE_ALARM_API_TOKEN (401/403)";
+        } else if (apiClient.isRateLimited()) {
+            lastSyncError = "UkraineAlarm API rate limited (429); retry in " + apiClient.getRateLimitRemainingSeconds() + "s";
+        } else {
+            lastSyncError = "Failed to fetch /api/v3/regions from api.ukrainealarm.com (check UKRAINE_ALARM_API_TOKEN)";
+        }
         return false;
     }
 

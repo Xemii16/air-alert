@@ -3,14 +3,20 @@ package ua.alert.backend;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.sun.net.httpserver.HttpServer;
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -333,5 +339,70 @@ class WebhookControllerTest {
                 prodEnv
         );
         assertTrue(prodClient.isProduction());
+    }
+
+    @Test
+    void testApiClientStopsSpammingOn401And429AndRejectsPlaceholderToken() throws Exception {
+        AtomicInteger hits = new AtomicInteger(0);
+        AtomicInteger statusCodeToServe = new AtomicInteger(401);
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            hits.incrementAndGet();
+            int code = statusCodeToServe.get();
+            byte[] body = code == 429
+                    ? "The number of requests in 1 minute has been exceeded. Please wait 45 seconds and try again".getBytes(StandardCharsets.UTF_8)
+                    : new byte[0];
+            exchange.sendResponseHeaders(code, body.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(body);
+            }
+        });
+        server.start();
+        String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
+
+        try {
+            // 1. Placeholder token must not make any outbound requests
+            UkraineAlarmApiClient placeholderClient = new UkraineAlarmApiClient(
+                    baseUrl,
+                    "your_ukraine_alarm_api_token",
+                    "",
+                    false
+            );
+            assertFalse(placeholderClient.isConfigured());
+            assertNull(placeholderClient.fetchRegions());
+            assertEquals(0, hits.get());
+
+            // 2. HTTP 401 circuit-breaks further outbound calls
+            UkraineAlarmApiClient authFailClient = new UkraineAlarmApiClient(
+                    baseUrl,
+                    "bad-token",
+                    "",
+                    false
+            );
+            assertNull(authFailClient.fetchRegions());
+            assertTrue(authFailClient.isAuthRejected());
+            assertFalse(authFailClient.canMakeRequest());
+            assertTrue(authFailClient.fetchAlertsForRegion("31").isEmpty());
+            assertNull(authFailClient.fetchRegions());
+            assertEquals(1, hits.get());
+
+            // 3. HTTP 429 triggers backoff window and stops subsequent requests
+            hits.set(0);
+            statusCodeToServe.set(429);
+            UkraineAlarmApiClient rateLimitClient = new UkraineAlarmApiClient(
+                    baseUrl,
+                    "valid-token-rate-limited",
+                    "",
+                    false
+            );
+            assertTrue(rateLimitClient.fetchAlertsForRegion("31").isEmpty());
+            assertTrue(rateLimitClient.isRateLimited());
+            assertTrue(rateLimitClient.getRateLimitRemainingSeconds() > 0);
+            assertFalse(rateLimitClient.canMakeRequest());
+            assertTrue(rateLimitClient.fetchAlertsForRegion("31").isEmpty());
+            assertEquals(1, hits.get());
+        } finally {
+            server.stop(0);
+        }
     }
 }
