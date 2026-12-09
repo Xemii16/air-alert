@@ -5,7 +5,7 @@ STAGING_DIR="/tmp/air-alert-deploy"
 APP_DIR="/opt/air-alert"
 CONF_DIR="/etc/air-alert"
 SERVICE_NAME="air-alert-backend"
-HEALTH_URL="http://127.0.0.1:8080/api/v1/regions"
+HEALTH_URL="http://127.0.0.1:8080/api/v1/ping"
 
 echo "==> Ensuring Java 17 JRE and curl are installed..."
 if ! command -v java >/dev/null 2>&1; then
@@ -30,13 +30,13 @@ if ! id -u airalert >/dev/null 2>&1; then
 fi
 sudo mkdir -p "${APP_DIR}" "${CONF_DIR}"
 
-if [ ! -f "${CONF_DIR}/backend.env" ]; then
+if ! sudo test -f "${CONF_DIR}/backend.env"; then
     echo "ERROR: ${CONF_DIR}/backend.env is missing! Create it on the VM with real tokens before deploying." >&2
     exit 1
 fi
 
 echo "==> Installing new backend JAR..."
-if [ -f "${APP_DIR}/air-alert-backend.jar" ]; then
+if sudo test -f "${APP_DIR}/air-alert-backend.jar"; then
     sudo cp "${APP_DIR}/air-alert-backend.jar" "${APP_DIR}/air-alert-backend.jar.prev"
 fi
 sudo install -m 0644 -o airalert -g airalert "${STAGING_DIR}/air-alert-backend.jar" "${APP_DIR}/air-alert-backend.jar.new"
@@ -44,11 +44,11 @@ sudo mv -f "${APP_DIR}/air-alert-backend.jar.new" "${APP_DIR}/air-alert-backend.
 sudo chown -R airalert:airalert "${APP_DIR}"
 sudo chmod 0750 "${CONF_DIR}"
 sudo chown root:airalert "${CONF_DIR}"
-if [ -f "${CONF_DIR}/backend.env" ]; then
+if sudo test -f "${CONF_DIR}/backend.env"; then
     sudo chown root:airalert "${CONF_DIR}/backend.env"
     sudo chmod 0640 "${CONF_DIR}/backend.env"
 fi
-if [ -f "${CONF_DIR}/firebase-service-account.json" ]; then
+if sudo test -f "${CONF_DIR}/firebase-service-account.json"; then
     sudo chown root:airalert "${CONF_DIR}/firebase-service-account.json"
     sudo chmod 0640 "${CONF_DIR}/firebase-service-account.json"
 fi
