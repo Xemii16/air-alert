@@ -46,6 +46,8 @@ class AlertAlarmService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var autoDismissJob: kotlinx.coroutines.Job? = null
     private var offBodyObserverHandle: AutoCloseable? = null
+    @Volatile
+    private var isSendingDismissToPhone: Boolean = false
 
     override fun onCreate() {
         super.onCreate()
@@ -156,6 +158,7 @@ class AlertAlarmService : Service() {
         autoDismissJob = serviceScope.launch {
             kotlinx.coroutines.delay(15000)
             dismissForegroundAndNotification()
+            _closeFullScreenSignal.tryEmit(Unit)
             stopSelf()
         }
     }
@@ -184,9 +187,12 @@ class AlertAlarmService : Service() {
         autoDismissJob?.cancel()
         _isRinging.value = false
         vibrator.stop()
+        stopOffBodyObservation()
         dismissForegroundAndNotification()
+        _closeFullScreenSignal.tryEmit(Unit)
 
         // Send dismissal sync back to phone, then stop service cleanly
+        isSendingDismissToPhone = true
         serviceScope.launch {
             try {
                 withTimeoutOrNull(2_000L) {
@@ -200,6 +206,7 @@ class AlertAlarmService : Service() {
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to send dismiss sync to phone", e)
             } finally {
+                isSendingDismissToPhone = false
                 stopSelf()
             }
         }
@@ -372,7 +379,9 @@ class AlertAlarmService : Service() {
         vibrator.stop()
         stopOffBodyObservation()
         dismissForegroundAndNotification()
-        stopSelf()
+        if (!isSendingDismissToPhone) {
+            stopSelf()
+        }
         super.onTaskRemoved(rootIntent)
     }
 
@@ -415,6 +424,10 @@ class AlertAlarmService : Service() {
             _activeAlert.value = event
         }
 
+        fun clearPassiveStatus() {
+            _activeAlert.value = null
+        }
+
         fun stopRingingFromWatch(context: Context) {
             val appContext = context.applicationContext
             _isRinging.value = false
@@ -422,6 +435,7 @@ class AlertAlarmService : Service() {
             AlertVibrator(appContext).stop()
             val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             nm.cancel(NOTIFICATION_ID)
+            _closeFullScreenSignal.tryEmit(Unit)
             if (instance != null) {
                 val intent = Intent(appContext, AlertAlarmService::class.java).apply {
                     action = ACTION_DISMISS_FROM_USER
@@ -436,11 +450,14 @@ class AlertAlarmService : Service() {
 
         fun stopFromPhone(context: Context) {
             val appContext = context.applicationContext
+            val shouldCloseUi = _isRinging.value || instance != null || FullScreenAlertActivity.isActive
             _isRinging.value = false
             AlertVibrator(appContext).stop()
             val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             nm.cancel(NOTIFICATION_ID)
-            _closeFullScreenSignal.tryEmit(Unit)
+            if (shouldCloseUi) {
+                _closeFullScreenSignal.tryEmit(Unit)
+            }
             if (instance != null) {
                 val intent = Intent(appContext, AlertAlarmService::class.java).apply {
                     action = ACTION_STOP_FROM_PHONE

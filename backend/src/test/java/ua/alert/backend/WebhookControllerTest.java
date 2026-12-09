@@ -4,16 +4,24 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.google.firebase.messaging.Message;
 import com.sun.net.httpserver.HttpServer;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -31,10 +39,13 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.mock.env.MockEnvironment;
 import org.springframework.test.web.servlet.MockMvc;
 import ua.alert.backend.client.UkraineAlarmApiClient;
+import ua.alert.backend.config.ProductionEnvironmentValidator;
 import ua.alert.backend.controller.MobileApiController;
+import ua.alert.backend.model.ActiveAlertLevelDto;
 import ua.alert.backend.model.RegionsViewModel;
 import ua.alert.backend.service.AlertStateService;
 import ua.alert.backend.service.FcmPushService;
+import ua.alert.backend.service.RegionHierarchyService;
 import ua.alert.backend.service.WebhookSignatureVerifier;
 
 @SpringBootTest
@@ -403,6 +414,170 @@ class WebhookControllerTest {
             assertEquals(1, hits.get());
         } finally {
             server.stop(0);
+        }
+    }
+
+    @Test
+    void testProductionEnvironmentValidatorRejectsPlaceholdersAndMissingFiles() throws Exception {
+        Path tempCreds = Files.createTempFile("firebase-test", ".json");
+        try {
+            Files.writeString(tempCreds, "{}");
+
+            ProductionEnvironmentValidator invalidPlaceholder = new ProductionEnvironmentValidator(
+                    "your_ukraine_alarm_api_token",
+                    "https://yourname.duckdns.org/api/v1/webhook/ukrainealarm",
+                    true,
+                    true,
+                    "-----BEGIN PUBLIC KEY----- YOUR_UKRAINE_ALARM_PUBLIC_KEY -----END PUBLIC KEY-----",
+                    "/nonexistent/firebase.json"
+            );
+            IllegalStateException ex = assertThrows(IllegalStateException.class, invalidPlaceholder::validate);
+            assertTrue(ex.getMessage().contains("UKRAINE_ALARM_API_TOKEN"));
+            assertTrue(ex.getMessage().contains("WEBHOOK_PUBLIC_URL"));
+            assertTrue(ex.getMessage().contains("WEBHOOK_PUBLIC_KEY_PEM"));
+            assertTrue(ex.getMessage().contains("FIREBASE_CREDENTIALS_PATH"));
+
+            ProductionEnvironmentValidator valid = new ProductionEnvironmentValidator(
+                    "real-secret-token-123",
+                    "https://alerts.my-real-host.org/api/v1/webhook/ukrainealarm",
+                    true,
+                    true,
+                    "-----BEGIN PUBLIC KEY----- MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8A -----END PUBLIC KEY-----",
+                    tempCreds.toAbsolutePath().toString()
+            );
+            valid.validate();
+        } finally {
+            Files.deleteIfExists(tempCreds);
+        }
+    }
+
+    @Test
+    void testFcmPushServiceRetriesTransientErrorsAndSucceedsOnThirdAttempt() {
+        AtomicInteger attempts = new AtomicInteger(0);
+        FcmPushService retryingService = new FcmPushService(true) {
+            @Override
+            protected String sendFcmMessage(Message message) {
+                if (attempts.incrementAndGet() < 3) {
+                    throw new IllegalStateException("Transient network timeout");
+                }
+                return "projects/test/messages/42";
+            }
+
+            @Override
+            protected void sleepBackoff(long delayMs) {
+                // Skip waiting during unit test
+            }
+        };
+
+        AlertStateService.RegionAlertSnapshot snapshot = new AlertStateService.RegionAlertSnapshot(
+                "31",
+                "м. Київ",
+                true,
+                "RED",
+                "AIR",
+                List.of(new ActiveAlertLevelDto("Red", "Missile threat", ""))
+        );
+        int sent = retryingService.sendAlertPush(snapshot, null);
+        assertEquals(1, sent);
+        assertEquals(3, attempts.get());
+    }
+
+    @Test
+    void testRegionHierarchyPersistsToFileAndRefreshesWeekly() throws Exception {
+        AtomicInteger hits = new AtomicInteger(0);
+        String apiPayload = """
+                {
+                  "states": [
+                    {
+                      "regionId": "8",
+                      "regionName": "Волинська область",
+                      "regionType": "State",
+                      "regionChildIds": [
+                        {
+                          "regionId": "44",
+                          "regionName": "Луцький район",
+                          "regionType": "District",
+                          "regionChildIds": []
+                        }
+                      ]
+                    }
+                  ]
+                }
+                """;
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/api/v3/regions", exchange -> {
+            hits.incrementAndGet();
+            byte[] body = apiPayload.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, body.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(body);
+            }
+        });
+        server.start();
+        String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
+        Path tempDir = Files.createTempDirectory("regions-cache-test");
+        Path cacheFile = tempDir.resolve("regions-cache.json");
+
+        try {
+            Clock dayZeroClock = Clock.fixed(Instant.parse("2026-12-01T00:00:00Z"), ZoneOffset.UTC);
+            UkraineAlarmApiClient apiClient = new UkraineAlarmApiClient(baseUrl, "real-token-123", "", false);
+
+            // 1. Initial sync fetches live regions and persists them to disk
+            RegionHierarchyService initialService = new RegionHierarchyService(
+                    apiClient,
+                    new ObjectMapper(),
+                    cacheFile,
+                    Duration.ofDays(7),
+                    dayZeroClock
+            );
+            initialService.initDefaultHierarchy();
+            assertFalse(initialService.isLiveFromApi());
+            assertTrue(initialService.isCacheExpired());
+            assertTrue(initialService.refreshHierarchy());
+            assertEquals(1, hits.get());
+            assertTrue(Files.isRegularFile(cacheFile));
+            assertTrue(initialService.isLiveFromApi());
+            assertFalse(initialService.isCacheExpired());
+            assertEquals("Луцький район", initialService.getRegionName("44", null));
+
+            // 2. Restart 3 days later: loads from file cache and skips API refresh
+            Clock dayThreeClock = Clock.offset(dayZeroClock, Duration.ofDays(3));
+            RegionHierarchyService cachedService = new RegionHierarchyService(
+                    apiClient,
+                    new ObjectMapper(),
+                    cacheFile,
+                    Duration.ofDays(7),
+                    dayThreeClock
+            );
+            cachedService.initDefaultHierarchy();
+            assertTrue(cachedService.isLiveFromApi());
+            assertFalse(cachedService.isCacheExpired());
+            cachedService.onApplicationReady();
+            assertEquals(1, hits.get());
+            assertEquals("Луцький район", cachedService.getRegionName("44", null));
+
+            // 3. Restart after 7 days + 1 minute: loads cached tree immediately, marks expired, and refreshes
+            Clock daySevenPlusClock = Clock.offset(dayZeroClock, Duration.ofDays(7).plusMinutes(1));
+            RegionHierarchyService expiredService = new RegionHierarchyService(
+                    apiClient,
+                    new ObjectMapper(),
+                    cacheFile,
+                    Duration.ofDays(7),
+                    daySevenPlusClock
+            );
+            expiredService.initDefaultHierarchy();
+            assertTrue(expiredService.isLiveFromApi());
+            assertTrue(expiredService.isCacheExpired());
+            assertTrue(expiredService.refreshHierarchy());
+            assertEquals(2, hits.get());
+            assertFalse(expiredService.isCacheExpired());
+            assertEquals(daySevenPlusClock.instant(), expiredService.getLastSyncedAt());
+        } finally {
+            server.stop(0);
+            Files.deleteIfExists(cacheFile);
+            Files.deleteIfExists(tempDir.resolve("regions-cache.json.tmp"));
+            Files.deleteIfExists(tempDir);
         }
     }
 }

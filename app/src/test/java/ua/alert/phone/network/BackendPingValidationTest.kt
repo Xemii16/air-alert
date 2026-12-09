@@ -1,6 +1,7 @@
 package ua.alert.phone.network
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -10,7 +11,7 @@ class BackendPingValidationTest {
     fun normalizeUrl_addsHttpSchemeAndStripsApiSuffix() {
         assertEquals("http://192.168.1.50:8080", BackendClient.normalizeUrl("192.168.1.50:8080/"))
         assertEquals("https://alerts.example.com", BackendClient.normalizeUrl("https://alerts.example.com/api/v1/"))
-        assertEquals("https://api.ukrainealarm.com", BackendClient.normalizeUrl("api.ukrainealarm.com"))
+        assertEquals("http://alerts.example.com", BackendClient.normalizeUrl("alerts.example.com/api/v1"))
     }
 
     @Test
@@ -54,5 +55,25 @@ class BackendPingValidationTest {
         assertTrue(
             BackendClient.validatePingJson("<html><body>nginx</body></html>", "nonce-abc-123", "http://x", 10L).isFailure
         )
+    }
+
+    @Test
+    fun regionsCacheFreshness_expiresAfterSevenDays() {
+        val baseMs = 1_796_000_000_000L
+        assertTrue(BackendClient.isRegionsCacheFreshTimestamp(baseMs, baseMs))
+        assertTrue(
+            BackendClient.isRegionsCacheFreshTimestamp(
+                cachedAtMs = baseMs,
+                nowMs = baseMs + BackendClient.REGIONS_CACHE_TTL_MS - 1_000L
+            )
+        )
+        assertFalse(
+            BackendClient.isRegionsCacheFreshTimestamp(
+                cachedAtMs = baseMs,
+                nowMs = baseMs + BackendClient.REGIONS_CACHE_TTL_MS
+            )
+        )
+        assertFalse(BackendClient.isRegionsCacheFreshTimestamp(0L, baseMs))
+        assertFalse(BackendClient.isRegionsCacheFreshTimestamp(baseMs, baseMs - 1_000L))
     }
 }

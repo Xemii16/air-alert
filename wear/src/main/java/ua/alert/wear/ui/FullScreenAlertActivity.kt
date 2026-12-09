@@ -25,6 +25,7 @@ class FullScreenAlertActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        isActive = true
         latestIntent = intent
         dismissHandled = false
 
@@ -41,7 +42,7 @@ class FullScreenAlertActivity : ComponentActivity() {
                 AlertAlarmService.closeFullScreenSignal.collect {
                     dismissHandled = true
                     if (!isFinishing) {
-                        finish()
+                        finishAndRemoveTask()
                     }
                 }
             }
@@ -67,7 +68,7 @@ class FullScreenAlertActivity : ComponentActivity() {
                     }
                 }
             } else {
-                finish()
+                finishAndRemoveTask()
             }
         }
     }
@@ -80,6 +81,7 @@ class FullScreenAlertActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        isActive = false
         // Ensure system swipe-to-dismiss or back gesture stops repeating alarm vibration immediately.
         if (isFinishing && !dismissHandled) {
             dismissHandled = true
@@ -94,8 +96,14 @@ class FullScreenAlertActivity : ComponentActivity() {
             AlertAlarmService.dismissNotificationFromWatch(this)
         }
         if (!isFinishing) {
-            finish()
+            finishAndRemoveTask()
         }
+    }
+
+    companion object {
+        @Volatile
+        var isActive: Boolean = false
+            private set
     }
 
     private fun setupFullScreenWakeUp() {

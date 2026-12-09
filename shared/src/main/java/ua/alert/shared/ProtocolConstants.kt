@@ -2,6 +2,7 @@ package ua.alert.shared
 
 object ProtocolConstants {
     const val PATH_TRIGGER_ALERT = "/air_alert/trigger"
+    const val PATH_DATA_ALERT = "/air_alert/data/alert"
     const val PATH_STOP_ALERT = "/air_alert/stop"
     const val PATH_DISMISS_ALERT = "/air_alert/dismiss"
     const val PATH_SYNC_SCHEDULE = "/air_alert/schedule"

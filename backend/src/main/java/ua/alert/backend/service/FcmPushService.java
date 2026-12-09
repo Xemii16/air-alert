@@ -6,7 +6,9 @@ import com.google.firebase.FirebaseApp;
 import com.google.firebase.FirebaseOptions;
 import com.google.firebase.messaging.AndroidConfig;
 import com.google.firebase.messaging.FirebaseMessaging;
+import com.google.firebase.messaging.FirebaseMessagingException;
 import com.google.firebase.messaging.Message;
+import com.google.firebase.messaging.MessagingErrorCode;
 import jakarta.annotation.PostConstruct;
 import java.io.File;
 import java.io.FileInputStream;
@@ -38,6 +40,11 @@ public class FcmPushService {
 
     public FcmPushService(String credentialsPath) {
         this(credentialsPath, new ObjectMapper());
+    }
+
+    protected FcmPushService(boolean firebaseInitializedForTest) {
+        this("", new ObjectMapper());
+        this.firebaseInitialized = firebaseInitializedForTest;
     }
 
     @Autowired
@@ -125,20 +132,63 @@ public class FcmPushService {
             return 1;
         }
 
-        try {
-            Message topicMessage = Message.builder()
-                    .setTopic(topic)
-                    .setAndroidConfig(androidConfig)
-                    .putAllData(data)
-                    .build();
-            String msgId = FirebaseMessaging.getInstance().send(topicMessage);
-            log.info("Sent FCM alert push to topic '{}': messageId={}", topic, msgId);
-            sentCount++;
-        } catch (Exception e) {
-            log.error("Failed to send FCM message to topic {}", topic, e);
+        Message topicMessage = Message.builder()
+                .setTopic(topic)
+                .setAndroidConfig(androidConfig)
+                .putAllData(data)
+                .build();
+
+        long[] retryDelaysMs = {500L, 1500L};
+        int maxAttempts = retryDelaysMs.length + 1;
+        for (int attempt = 1; attempt <= maxAttempts; attempt++) {
+            try {
+                String msgId = sendFcmMessage(topicMessage);
+                log.info("Sent FCM alert push to topic '{}': messageId={}", topic, msgId);
+                sentCount++;
+                break;
+            } catch (FirebaseMessagingException e) {
+                MessagingErrorCode code = e.getMessagingErrorCode();
+                boolean transientError = code == null
+                        || code == MessagingErrorCode.INTERNAL
+                        || code == MessagingErrorCode.UNAVAILABLE
+                        || code == MessagingErrorCode.QUOTA_EXCEEDED;
+                if (!transientError || attempt >= maxAttempts) {
+                    log.error("Failed to send FCM message to topic {} (code={}, attempt {}/{})", topic, code, attempt, maxAttempts, e);
+                    break;
+                }
+                long delayMs = retryDelaysMs[attempt - 1];
+                log.warn("Transient FCM error on topic '{}' (attempt {}/{}): {}; retrying in {}ms", topic, attempt, maxAttempts, e.getMessage(), delayMs);
+                try {
+                    sleepBackoff(delayMs);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            } catch (Exception e) {
+                if (attempt >= maxAttempts) {
+                    log.error("Failed to send FCM message to topic {} after {} attempts", topic, maxAttempts, e);
+                    break;
+                }
+                long delayMs = retryDelaysMs[attempt - 1];
+                log.warn("Transient FCM error on topic '{}' (attempt {}/{}): {}; retrying in {}ms", topic, attempt, maxAttempts, e.getMessage(), delayMs);
+                try {
+                    sleepBackoff(delayMs);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
         }
 
         return sentCount;
+    }
+
+    protected String sendFcmMessage(Message message) throws Exception {
+        return FirebaseMessaging.getInstance().send(message);
+    }
+
+    protected void sleepBackoff(long delayMs) throws InterruptedException {
+        Thread.sleep(delayMs);
     }
 
     private String serializeActiveLevelsCapped(List<ActiveAlertLevelDto> levels) {

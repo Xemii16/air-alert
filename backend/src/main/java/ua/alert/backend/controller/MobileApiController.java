@@ -65,6 +65,9 @@ public class MobileApiController {
         response.put("ukraineAlarmAuthRejected", apiClient.isAuthRejected());
         response.put("ukraineAlarmRateLimited", apiClient.isRateLimited());
         response.put("regionsLiveFromApi", hierarchyService.isLiveFromApi());
+        if (hierarchyService.getLastSyncedAt() != null) {
+            response.put("regionsCachedAt", hierarchyService.getLastSyncedAt().toString());
+        }
         response.put("regionsCount", statesCount);
         response.put("timestamp", Instant.now().toString());
         if (challenge != null && !challenge.isBlank()) {
@@ -77,11 +80,14 @@ public class MobileApiController {
     public ResponseEntity<RegionsViewModel> getRegions(
             @org.springframework.web.bind.annotation.RequestParam(name = "refresh", defaultValue = "false") boolean refresh
     ) {
-        if ((refresh || !hierarchyService.isLiveFromApi()) && apiClient.canMakeRequest()) {
+        if ((refresh || hierarchyService.isCacheExpired()) && apiClient.canMakeRequest()) {
             hierarchyService.refreshHierarchy();
         }
         ResponseEntity.BodyBuilder builder = ResponseEntity.ok()
                 .header("X-Regions-Source", hierarchyService.isLiveFromApi() ? "live" : "fallback");
+        if (hierarchyService.getLastSyncedAt() != null) {
+            builder.header("X-Regions-Cached-At", hierarchyService.getLastSyncedAt().toString());
+        }
         if (!hierarchyService.isLiveFromApi() && hierarchyService.getLastSyncError() != null) {
             builder.header("X-Regions-Error", hierarchyService.getLastSyncError());
         }

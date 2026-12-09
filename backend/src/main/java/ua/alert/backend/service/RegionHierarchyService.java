@@ -1,6 +1,16 @@
 package ua.alert.backend.service;
 
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.annotation.PostConstruct;
+import java.io.IOException;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -11,8 +21,11 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import ua.alert.backend.client.UkraineAlarmApiClient;
 import ua.alert.backend.model.RegionViewModel;
@@ -22,23 +35,89 @@ import ua.alert.backend.model.RegionsViewModel;
 public class RegionHierarchyService {
 
     private static final Logger log = LoggerFactory.getLogger(RegionHierarchyService.class);
+    private static final long DEFAULT_REFRESH_INTERVAL_DAYS = 7L;
+    private static final long SCHEDULED_CHECK_INTERVAL_MS = 6L * 60L * 60L * 1000L;
 
     private final UkraineAlarmApiClient apiClient;
+    private final ObjectMapper objectMapper;
+    private final Path cacheFilePath;
+    private final Duration refreshInterval;
+    private final Clock clock;
     private volatile RegionsViewModel cachedRegions = new RegionsViewModel();
     private volatile Map<String, RegionViewModel> regionById = Collections.emptyMap();
     private volatile Map<String, String> parentById = Collections.emptyMap();
     private volatile Map<String, Set<String>> descendantsById = Collections.emptyMap();
     private volatile boolean liveFromApi = false;
+    private volatile Instant lastSyncedAt = null;
     private volatile String lastSyncError = null;
 
+    @Autowired
+    public RegionHierarchyService(
+            UkraineAlarmApiClient apiClient,
+            ObjectMapper objectMapper,
+            @Value("${ukrainealarm.regions.cache-file:regions-cache.json}") String cacheFilePath,
+            @Value("${ukrainealarm.regions.refresh-interval-days:7}") long refreshIntervalDays
+    ) {
+        this(
+                apiClient,
+                objectMapper != null ? objectMapper : new ObjectMapper(),
+                (cacheFilePath != null && !cacheFilePath.isBlank()) ? Path.of(cacheFilePath.trim()) : null,
+                Duration.ofDays(Math.max(1L, refreshIntervalDays)),
+                Clock.systemUTC()
+        );
+    }
+
     public RegionHierarchyService(UkraineAlarmApiClient apiClient) {
+        this(
+                apiClient,
+                new ObjectMapper(),
+                null,
+                Duration.ofDays(DEFAULT_REFRESH_INTERVAL_DAYS),
+                Clock.systemUTC()
+        );
+    }
+
+    public RegionHierarchyService(
+            UkraineAlarmApiClient apiClient,
+            ObjectMapper objectMapper,
+            Path cacheFilePath,
+            Duration refreshInterval,
+            Clock clock
+    ) {
         this.apiClient = apiClient;
+        this.objectMapper = objectMapper != null ? objectMapper : new ObjectMapper();
+        this.cacheFilePath = cacheFilePath;
+        this.refreshInterval = (refreshInterval != null && !refreshInterval.isNegative() && !refreshInterval.isZero())
+                ? refreshInterval
+                : Duration.ofDays(DEFAULT_REFRESH_INTERVAL_DAYS);
+        this.clock = clock != null ? clock : Clock.systemUTC();
     }
 
     @PostConstruct
     public void initDefaultHierarchy() {
+        RegionsCachePayload diskPayload = loadCacheFromFile();
+        if (diskPayload != null
+                && diskPayload.getCachedAtEpochMillis() > 0L
+                && diskPayload.getRegions() != null
+                && diskPayload.getRegions().getStates() != null
+                && !diskPayload.getRegions().getStates().isEmpty()) {
+            indexHierarchy(diskPayload.getRegions());
+            liveFromApi = true;
+            lastSyncedAt = Instant.ofEpochMilli(diskPayload.getCachedAtEpochMillis());
+            lastSyncError = null;
+            log.info(
+                    "Loaded {} Ukrainian administrative regions from file cache '{}' (cachedAt={}, expired={})",
+                    regionById.size(),
+                    cacheFilePath,
+                    lastSyncedAt,
+                    isCacheExpired()
+            );
+            return;
+        }
+
         indexHierarchy(buildDefaultRegionsHierarchy());
         liveFromApi = false;
+        lastSyncedAt = null;
         if (!apiClient.isConfigured()) {
             lastSyncError = "UKRAINE_ALARM_API_TOKEN is not configured on backend";
         }
@@ -47,13 +126,31 @@ public class RegionHierarchyService {
 
     @EventListener(ApplicationReadyEvent.class)
     public void onApplicationReady() {
-        if (apiClient.isConfigured()) {
+        if (apiClient.isConfigured() && isCacheExpired()) {
             CompletableFuture.runAsync(this::refreshHierarchy);
+        }
+    }
+
+    @Scheduled(fixedDelay = SCHEDULED_CHECK_INTERVAL_MS, initialDelay = SCHEDULED_CHECK_INTERVAL_MS)
+    public void refreshIfCacheExpired() {
+        if (isCacheExpired() && apiClient.canMakeRequest()) {
+            refreshHierarchy();
         }
     }
 
     public boolean isLiveFromApi() {
         return liveFromApi;
+    }
+
+    public Instant getLastSyncedAt() {
+        return lastSyncedAt;
+    }
+
+    public boolean isCacheExpired() {
+        if (!liveFromApi || lastSyncedAt == null) {
+            return true;
+        }
+        return Duration.between(lastSyncedAt, Instant.now(clock)).compareTo(refreshInterval) >= 0;
     }
 
     public String getLastSyncError() {
@@ -63,7 +160,9 @@ public class RegionHierarchyService {
     public boolean refreshHierarchy() {
         if (!apiClient.isConfigured()) {
             lastSyncError = "UKRAINE_ALARM_API_TOKEN is not configured on backend";
-            liveFromApi = false;
+            if (lastSyncedAt == null) {
+                liveFromApi = false;
+            }
             return false;
         }
         if (apiClient.isAuthRejected()) {
@@ -77,8 +176,11 @@ public class RegionHierarchyService {
         RegionsViewModel fetched = apiClient.fetchRegions();
         if (fetched != null && fetched.getStates() != null && !fetched.getStates().isEmpty()) {
             indexHierarchy(fetched);
+            Instant now = Instant.now(clock);
+            lastSyncedAt = now;
             liveFromApi = true;
             lastSyncError = null;
+            saveCacheToFile(fetched, now);
             log.info("Indexed {} live Ukrainian administrative regions from UkraineAlarm API", regionById.size());
             return true;
         }
@@ -90,6 +192,70 @@ public class RegionHierarchyService {
             lastSyncError = "Failed to fetch /api/v3/regions from api.ukrainealarm.com (check UKRAINE_ALARM_API_TOKEN)";
         }
         return false;
+    }
+
+    private RegionsCachePayload loadCacheFromFile() {
+        if (cacheFilePath == null || !Files.isRegularFile(cacheFilePath)) {
+            return null;
+        }
+        try {
+            return objectMapper.readValue(cacheFilePath.toFile(), RegionsCachePayload.class);
+        } catch (IOException e) {
+            log.warn("Failed to read regions cache file '{}': {}", cacheFilePath, e.getMessage());
+            return null;
+        }
+    }
+
+    private synchronized void saveCacheToFile(RegionsViewModel viewModel, Instant cachedAt) {
+        if (cacheFilePath == null) {
+            return;
+        }
+        try {
+            Path parent = cacheFilePath.getParent();
+            if (parent != null) {
+                Files.createDirectories(parent);
+            }
+            Path tempFile = cacheFilePath.resolveSibling(cacheFilePath.getFileName().toString() + ".tmp");
+            RegionsCachePayload payload = new RegionsCachePayload(cachedAt.toEpochMilli(), viewModel);
+            objectMapper.writeValue(tempFile.toFile(), payload);
+            try {
+                Files.move(tempFile, cacheFilePath, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } catch (AtomicMoveNotSupportedException ignored) {
+                Files.move(tempFile, cacheFilePath, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } catch (IOException e) {
+            log.warn("Failed to write regions cache file '{}': {}", cacheFilePath, e.getMessage());
+        }
+    }
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public static class RegionsCachePayload {
+        private long cachedAtEpochMillis;
+        private RegionsViewModel regions;
+
+        public RegionsCachePayload() {
+        }
+
+        public RegionsCachePayload(long cachedAtEpochMillis, RegionsViewModel regions) {
+            this.cachedAtEpochMillis = cachedAtEpochMillis;
+            this.regions = regions;
+        }
+
+        public long getCachedAtEpochMillis() {
+            return cachedAtEpochMillis;
+        }
+
+        public void setCachedAtEpochMillis(long cachedAtEpochMillis) {
+            this.cachedAtEpochMillis = cachedAtEpochMillis;
+        }
+
+        public RegionsViewModel getRegions() {
+            return regions;
+        }
+
+        public void setRegions(RegionsViewModel regions) {
+            this.regions = regions;
+        }
     }
 
     public synchronized void indexHierarchy(RegionsViewModel viewModel) {

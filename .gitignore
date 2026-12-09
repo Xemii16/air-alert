@@ -22,3 +22,7 @@ gcp-sa-key.json
 .env
 backend.env
 ukraine-alert-webhook-public.pem
+
+# Runtime cache files
+regions-cache.json
+regions-cache.json.tmp

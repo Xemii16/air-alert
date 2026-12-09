@@ -39,6 +39,7 @@ class ProductionWebhookSignatureTest {
         String base64Pub = Base64.getEncoder().encodeToString(TEST_KEY_PAIR.getPublic().getEncoded());
         String pem = "-----BEGIN PUBLIC KEY-----\n" + base64Pub + "\n-----END PUBLIC KEY-----";
         registry.add("ukrainealarm.webhook.signature.public-key-pem", () -> pem);
+        registry.add("airalert.env.validation.enabled", () -> "false");
     }
 
     @Autowired

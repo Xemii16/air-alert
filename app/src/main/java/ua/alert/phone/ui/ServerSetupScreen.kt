@@ -27,11 +27,9 @@ import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.FilledTonalToggleButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialShapes
@@ -55,35 +53,29 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.graphics.shapes.RoundedPolygon
 import androidx.graphics.shapes.toPath
 import kotlinx.coroutines.launch
-import ua.alert.phone.network.BackendClient
 import ua.alert.phone.network.ServerPingInfo
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun ServerSetupScreen(
     initialUrl: String,
-    initialToken: String,
-    onVerifyAndConnect: suspend (url: String, token: String) -> Result<ServerPingInfo>
+    onVerifyAndConnect: suspend (url: String) -> Result<ServerPingInfo>
 ) {
     val scope = rememberCoroutineScope()
     var serverUrl by remember(initialUrl) { mutableStateOf(initialUrl) }
-    var apiToken by remember(initialToken) { mutableStateOf(initialToken) }
     var isVerifying by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
-
-    val isOfficialApi = serverUrl.contains("api.ukrainealarm.com", ignoreCase = true)
 
     fun submitVerification() {
         if (isVerifying) return
         isVerifying = true
         errorMessage = null
         scope.launch {
-            val result = onVerifyAndConnect(serverUrl, apiToken)
+            val result = onVerifyAndConnect(serverUrl)
             isVerifying = false
             result.onFailure { err ->
                 errorMessage = err.localizedMessage ?: "Не вдалося перевірити сервер"
@@ -153,46 +145,6 @@ fun ServerSetupScreen(
                         .padding(20.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)
-                    ) {
-                        FilledTonalToggleButton(
-                            checked = !isOfficialApi,
-                            onCheckedChange = {
-                                if (it) {
-                                    if (isOfficialApi) serverUrl = ""
-                                    errorMessage = null
-                                }
-                            },
-                            shapes = ButtonGroupDefaults.connectedLeadingButtonShapes(),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text(
-                                text = "Мій сервер",
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        FilledTonalToggleButton(
-                            checked = isOfficialApi,
-                            onCheckedChange = {
-                                if (it) {
-                                    serverUrl = BackendClient.UKRAINE_ALARM_API_URL
-                                    errorMessage = null
-                                }
-                            },
-                            shapes = ButtonGroupDefaults.connectedTrailingButtonShapes(),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text(
-                                text = "UkraineAlarm API",
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-
                     OutlinedTextField(
                         value = serverUrl,
                         onValueChange = {
@@ -201,7 +153,7 @@ fun ServerSetupScreen(
                         },
                         enabled = !isVerifying,
                         label = { Text("URL сервера тривог") },
-                        placeholder = { Text("http://192.168.1.10:8080") },
+                        placeholder = { Text("https://alerts.example.org") },
                         singleLine = true,
                         shape = RoundedCornerShape(18.dp),
                         keyboardOptions = KeyboardOptions(
@@ -211,22 +163,6 @@ fun ServerSetupScreen(
                         keyboardActions = KeyboardActions(onDone = { submitVerification() }),
                         modifier = Modifier.fillMaxWidth()
                     )
-
-                    AnimatedVisibility(visible = isOfficialApi) {
-                        OutlinedTextField(
-                            value = apiToken,
-                            onValueChange = {
-                                apiToken = it
-                                errorMessage = null
-                            },
-                            enabled = !isVerifying,
-                            label = { Text("API-токен UkraineAlarm") },
-                            placeholder = { Text("Обов'язковий для api.ukrainealarm.com") },
-                            singleLine = true,
-                            shape = RoundedCornerShape(18.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
 
                     AnimatedVisibility(visible = isVerifying) {
                         Surface(

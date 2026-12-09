@@ -47,7 +47,11 @@ data class SelectedRegionConfig(
     val communityName: String? = null,
     val path: List<RegionPathEntry> = emptyList()
 ) {
+    val isEmpty: Boolean
+        get() = stateId.isBlank() && path.isEmpty()
+
     fun resolvedPath(): List<RegionPathEntry> {
+        if (isEmpty) return emptyList()
         if (path.isNotEmpty()) return path
         return buildList {
             add(RegionPathEntry(regionId = stateId, regionName = stateName, regionType = "State"))
@@ -61,17 +65,30 @@ data class SelectedRegionConfig(
     }
 
     val activeRegionId: String
-        get() = resolvedPath().lastOrNull()?.regionId?.takeIf { it.isNotBlank() }
-            ?: communityId ?: districtId ?: stateId
+        get() = if (isEmpty) {
+            ""
+        } else {
+            resolvedPath().lastOrNull()?.regionId?.takeIf { it.isNotBlank() }
+                ?: communityId ?: districtId ?: stateId
+        }
 
     val activeRegionName: String
-        get() = resolvedPath().lastOrNull()?.regionName?.takeIf { it.isNotBlank() }
-            ?: communityName ?: districtName ?: stateName
+        get() = if (isEmpty) {
+            "Регіон не обрано"
+        } else {
+            resolvedPath().lastOrNull()?.regionName?.takeIf { it.isNotBlank() }
+                ?: communityName ?: districtName ?: stateName
+        }
 
     val fullBreadcrumb: String
-        get() = resolvedPath().map { it.regionName }.distinct().joinToString(" • ")
+        get() = if (isEmpty) {
+            ""
+        } else {
+            resolvedPath().map { it.regionName }.distinct().joinToString(" • ")
+        }
 
-    fun allSubscribedIds(): List<String> = listOf(activeRegionId)
+    fun allSubscribedIds(): List<String> =
+        if (isEmpty || activeRegionId.isBlank()) emptyList() else listOf(activeRegionId)
 
     fun toJson(): String {
         val obj = JSONObject()
@@ -93,8 +110,14 @@ data class SelectedRegionConfig(
     }
 
     companion object {
+        val NONE = SelectedRegionConfig(
+            stateId = "",
+            stateName = "",
+            path = emptyList()
+        )
+
         fun fromPath(nodes: List<RegionNode>): SelectedRegionConfig {
-            if (nodes.isEmpty()) return SelectedRegionConfig()
+            if (nodes.isEmpty()) return NONE
             val entries = nodes.map {
                 RegionPathEntry(
                     regionId = it.regionId,
@@ -129,9 +152,19 @@ data class SelectedRegionConfig(
                 }
                 val fallbackStateId = parsedPath.getOrNull(0)?.regionId ?: "31"
                 val fallbackStateName = parsedPath.getOrNull(0)?.regionName ?: "м. Київ"
+                val resolvedStateId = if (obj.has("stateId")) {
+                    obj.optString("stateId", "")
+                } else {
+                    fallbackStateId
+                }
+                val resolvedStateName = if (obj.has("stateName")) {
+                    obj.optString("stateName", "")
+                } else {
+                    fallbackStateName
+                }
                 SelectedRegionConfig(
-                    stateId = obj.optString("stateId", fallbackStateId),
-                    stateName = obj.optString("stateName", fallbackStateName),
+                    stateId = resolvedStateId,
+                    stateName = resolvedStateName,
                     districtId = obj.optString("districtId", "").takeIf { it.isNotEmpty() }
                         ?: parsedPath.getOrNull(1)?.regionId,
                     districtName = obj.optString("districtName", "").takeIf { it.isNotEmpty() }

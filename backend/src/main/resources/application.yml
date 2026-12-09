@@ -11,6 +11,9 @@ ukrainealarm:
   api:
     base-url: https://api.ukrainealarm.com
     token: ${UKRAINE_ALARM_API_TOKEN:}
+  regions:
+    cache-file: ${REGIONS_CACHE_FILE:regions-cache.json}
+    refresh-interval-days: ${REGIONS_REFRESH_INTERVAL_DAYS:7}
   webhook:
     callback-url: ${WEBHOOK_PUBLIC_URL:}
     auto-register: ${WEBHOOK_AUTO_REGISTER:false}

@@ -1,5 +1,6 @@
 package ua.alert.wear.ui
 
+import android.app.Activity
 import android.content.Context
 import android.content.SharedPreferences
 import android.os.Bundle
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -69,21 +71,27 @@ fun WearAlertStatusScreen() {
     val activeAlert by AlertAlarmService.activeAlert.collectAsState()
     val isLargeWatch = LocalConfiguration.current.screenWidthDp >= 225
 
+    LaunchedEffect(Unit) {
+        AlertAlarmService.closeFullScreenSignal.collect {
+            (context as? Activity)?.takeIf { !it.isFinishing }?.finishAndRemoveTask()
+        }
+    }
+
     val prefs = remember(context) {
         context.getSharedPreferences("wear_schedule_prefs", Context.MODE_PRIVATE)
     }
     var isPhoneConfigured by remember {
         mutableStateOf(readIsPhoneConfigured(prefs))
     }
-    var regionName by remember {
-        mutableStateOf(readRegionName(prefs))
+    var selectedRegion by remember {
+        mutableStateOf(readSelectedRegion(prefs))
     }
 
     DisposableEffect(prefs) {
         val listener = SharedPreferences.OnSharedPreferenceChangeListener { sp, key ->
             when (key) {
                 "synced_region_json" -> {
-                    regionName = readRegionName(sp)
+                    selectedRegion = readSelectedRegion(sp)
                     isPhoneConfigured = readIsPhoneConfigured(sp)
                 }
                 "is_phone_configured" -> {
@@ -95,7 +103,8 @@ fun WearAlertStatusScreen() {
         onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
     }
 
-    val isAlertActive = activeAlert?.isActive == true
+    val isNoRegion = selectedRegion.isEmpty
+    val isAlertActive = !isNoRegion && activeAlert?.isActive == true
 
     if (!isPhoneConfigured && !isRinging && !isAlertActive) {
         AppScaffold(timeText = { TimeText() }) {
@@ -231,7 +240,7 @@ fun WearAlertStatusScreen() {
                         Spacer(modifier = Modifier.height(6.dp))
 
                         Text(
-                            text = wearDangerLevelTitle(statusDanger),
+                            text = if (isNoRegion) "Регіон не обрано" else wearDangerLevelTitle(statusDanger),
                             style = if (isLargeWatch) {
                                 MaterialTheme.typography.titleMedium
                             } else {
@@ -247,7 +256,11 @@ fun WearAlertStatusScreen() {
                         Spacer(modifier = Modifier.height(2.dp))
 
                         Text(
-                            text = resolveDisplayRegion(activeAlert, regionName),
+                            text = if (isNoRegion) {
+                                "Сповіщення вимкнено"
+                            } else {
+                                resolveDisplayRegion(activeAlert, selectedRegion.activeRegionName)
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center,
@@ -260,7 +273,10 @@ fun WearAlertStatusScreen() {
                     if (isRinging) {
                         WearDismissEdgeButton(
                             palette = palette,
-                            onClick = { AlertAlarmService.dismissNotificationFromWatch(context) },
+                            onClick = {
+                                AlertAlarmService.dismissNotificationFromWatch(context)
+                                (context as? Activity)?.takeIf { !it.isFinishing }?.finishAndRemoveTask()
+                            },
                             isLargeWatch = isLargeWatch,
                             gestureId = "dismiss_status_alert"
                         )
@@ -279,9 +295,9 @@ private fun readIsPhoneConfigured(prefs: SharedPreferences): Boolean {
     }
 }
 
-private fun readRegionName(prefs: SharedPreferences): String {
-    val raw = prefs.getString("synced_region_json", null) ?: return SelectedRegionConfig().activeRegionName
-    return SelectedRegionConfig.fromJson(raw).activeRegionName
+private fun readSelectedRegion(prefs: SharedPreferences): SelectedRegionConfig {
+    val raw = prefs.getString("synced_region_json", null) ?: return SelectedRegionConfig()
+    return SelectedRegionConfig.fromJson(raw)
 }
 
 private fun resolveDisplayRegion(activeAlert: AlertEvent?, fallbackRegion: String): String {

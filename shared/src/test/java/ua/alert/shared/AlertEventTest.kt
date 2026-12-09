@@ -238,4 +238,18 @@ class AlertEventTest {
         assertEquals(5, reparsed.resolvedPath().size)
         assertEquals(listOf("1003"), reparsed.allSubscribedIds())
     }
+
+    @Test
+    fun testEmptyRegionConfigRoundTrip() {
+        val empty = SelectedRegionConfig.NONE
+        assertTrue(empty.isEmpty)
+        assertEquals("", empty.activeRegionId)
+        assertTrue(empty.allSubscribedIds().isEmpty())
+
+        val reparsed = SelectedRegionConfig.fromJson(empty.toJson())
+        assertTrue(reparsed.isEmpty)
+        assertEquals("", reparsed.activeRegionId)
+        assertEquals("Регіон не обрано", reparsed.activeRegionName)
+        assertTrue(reparsed.allSubscribedIds().isEmpty())
+    }
 }

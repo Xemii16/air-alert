@@ -74,6 +74,7 @@ fun RegionPickerDialog(
     regionsTree: List<RegionNode>,
     regionsSource: RegionsSourceState,
     onRetryLoadRegions: () -> Unit,
+    onClearRegion: () -> Unit,
     onDismiss: () -> Unit,
     onRegionSelected: (SelectedRegionConfig) -> Unit
 ) {
@@ -544,6 +545,19 @@ fun RegionPickerDialog(
                     ) {
                         Text("Підтвердити")
                     }
+                }
+            }
+            if (!currentRegion.isEmpty) {
+                TextButton(
+                    onClick = onClearRegion,
+                    modifier = Modifier
+                        .align(Alignment.CenterHorizontally)
+                        .padding(bottom = 8.dp)
+                ) {
+                    Text(
+                        text = "Прибрати регіон (без сповіщень)",
+                        color = MaterialTheme.colorScheme.error
+                    )
                 }
             }
         }

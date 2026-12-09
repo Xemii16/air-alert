@@ -33,7 +33,6 @@ import androidx.compose.material.icons.rounded.Watch
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.ElevatedCard
@@ -41,7 +40,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
-import androidx.compose.material3.FilledTonalToggleButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialShapes
@@ -107,7 +105,6 @@ fun DashboardScreen() {
     val isServerConfigured by backendClient.isServerConfigured.collectAsState()
     val selectedRegion by backendClient.selectedRegion.collectAsState()
     val backendUrl by backendClient.backendUrl.collectAsState()
-    val apiToken by backendClient.apiToken.collectAsState()
     val regionsTree by backendClient.regionsTree.collectAsState()
     val regionsSource by backendClient.regionsSourceState.collectAsState()
     val currentAlert by AirAlertFirebaseMessagingService.currentAlertState.collectAsState()
@@ -119,9 +116,8 @@ fun DashboardScreen() {
     if (!isServerConfigured) {
         ServerSetupScreen(
             initialUrl = backendUrl,
-            initialToken = apiToken,
-            onVerifyAndConnect = { rawUrl, token ->
-                backendClient.verifyAndSaveServer(rawUrl, token)
+            onVerifyAndConnect = { rawUrl ->
+                backendClient.verifyAndSaveServer(rawUrl)
             }
         )
         return
@@ -169,12 +165,16 @@ fun DashboardScreen() {
         )
     }
 
-    LaunchedEffect(selectedRegion.activeRegionId, backendUrl, apiToken) {
+    LaunchedEffect(selectedRegion.activeRegionId, backendUrl) {
         backendClient.ensureTopicSubscriptions(selectedRegion)
         backendClient.fetchRegionsFromBackend(forceRefresh = false)
         wearSender.syncSelectedRegion(selectedRegion)
         connectedNodesCount = wearSender.getConnectedNodes().size
-        refreshRegionStatus(showErrorToast = false)
+        if (!selectedRegion.isEmpty) {
+            refreshRegionStatus(showErrorToast = false)
+        } else {
+            statusError = null
+        }
     }
 
     // Periodic live status polling + retry any pending FCM topic sync every 30 seconds
@@ -182,7 +182,9 @@ fun DashboardScreen() {
         while (true) {
             delay(30_000L)
             backendClient.syncPendingTopicSubscriptionsIfNeeded()
-            refreshRegionStatus(showErrorToast = false)
+            if (!selectedRegion.isEmpty) {
+                refreshRegionStatus(showErrorToast = false)
+            }
         }
     }
 
@@ -209,7 +211,7 @@ fun DashboardScreen() {
                     )
                 },
                 actions = {
-                    if (selectedTab == 0) {
+                    if (selectedTab == 0 && !selectedRegion.isEmpty) {
                         FilledTonalIconButton(
                             onClick = { scope.launch { refreshRegionStatus(forceDialog = true) } },
                             enabled = !isRefreshingStatus
@@ -271,7 +273,14 @@ fun DashboardScreen() {
                 lastSyncMs = lastStatusSyncMs,
                 onChooseRegionClick = {
                     showRegionSheet = true
-                    scope.launch { backendClient.fetchRegionsFromBackend(forceRefresh = true) }
+                    scope.launch { backendClient.fetchRegionsFromBackend(forceRefresh = false) }
+                },
+                onClearRegionClick = {
+                    scope.launch {
+                        backendClient.clearSelectedRegion()
+                        statusError = null
+                        showFeedback("Регіон прибрано — сповіщення вимкнено")
+                    }
                 }
             )
         } else {
@@ -282,24 +291,25 @@ fun DashboardScreen() {
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp, vertical = 12.dp),
                 savedUrl = backendUrl,
-                savedApiToken = apiToken,
                 regionsSource = regionsSource,
                 connectedNodesCount = connectedNodesCount,
                 isVerifyingServer = isVerifyingSettingsUrl,
                 verifyMessage = settingsVerifyMessage,
                 verifySuccess = settingsVerifySuccess,
-                onSaveAndSync = { newUrl, newToken ->
+                onSaveAndSync = { newUrl ->
                     scope.launch {
                         isVerifyingSettingsUrl = true
                         settingsVerifyMessage = null
-                        val res = backendClient.verifyAndSaveServer(newUrl, newToken)
+                        val res = backendClient.verifyAndSaveServer(newUrl)
                         isVerifyingSettingsUrl = false
                         res.fold(
                             onSuccess = { pingInfo ->
                                 settingsVerifySuccess = true
                                 settingsVerifyMessage = "Підтверджено (${pingInfo.latencyMs} мс, ${pingInfo.regionsCount} регіонів)"
                                 connectedNodesCount = wearSender.getConnectedNodes().size
-                                refreshRegionStatus(showErrorToast = false)
+                                if (!selectedRegion.isEmpty) {
+                                    refreshRegionStatus(showErrorToast = false)
+                                }
                                 showFeedback("Сервер підтверджено та збережено!")
                             },
                             onFailure = { err ->
@@ -377,6 +387,14 @@ fun DashboardScreen() {
             onRetryLoadRegions = {
                 scope.launch { backendClient.fetchRegionsFromBackend(forceRefresh = true) }
             },
+            onClearRegion = {
+                showRegionSheet = false
+                scope.launch {
+                    backendClient.clearSelectedRegion()
+                    statusError = null
+                    showFeedback("Регіон прибрано — сповіщення вимкнено")
+                }
+            },
             onDismiss = { showRegionSheet = false },
             onRegionSelected = { newConfig ->
                 showRegionSheet = false
@@ -401,9 +419,11 @@ private fun MainAlertStatusPage(
     isRefreshing: Boolean,
     statusError: String?,
     lastSyncMs: Long?,
-    onChooseRegionClick: () -> Unit
+    onChooseRegionClick: () -> Unit,
+    onClearRegionClick: () -> Unit
 ) {
-    val isActive = currentAlert?.isActive == true
+    val isNoRegion = selectedRegion.isEmpty
+    val isActive = !isNoRegion && currentAlert?.isActive == true
     val dangerLevel = if (isActive) currentAlert?.dangerLevel else DangerLevel.GREEN
     val timeFormatter = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
 
@@ -469,7 +489,7 @@ private fun MainAlertStatusPage(
                         }
                     }
 
-                    if (selectedRegion.activeRegionName != selectedRegion.fullBreadcrumb) {
+                    if (!isNoRegion && selectedRegion.activeRegionName != selectedRegion.fullBreadcrumb) {
                         Spacer(Modifier.height(6.dp))
                         Text(
                             text = selectedRegion.fullBreadcrumb,
@@ -505,17 +525,18 @@ private fun MainAlertStatusPage(
 
                     Spacer(Modifier.height(24.dp))
 
-                    // Danger Level Pill (Yellow / Red Danger / Safe)
+                    // Danger Level Pill (Yellow / Red Danger / Safe / Off)
                     Surface(
                         shape = RoundedCornerShape(100.dp),
                         color = semanticPalette.badgeContainer,
                         contentColor = semanticPalette.onBadgeContainer
                     ) {
                         Text(
-                            text = when (dangerLevel) {
-                                DangerLevel.RED -> "ЧЕРВОНИЙ РІВЕНЬ НЕБЕЗПЕКИ"
-                                DangerLevel.YELLOW -> "ЖОВТИЙ РІВЕНЬ НЕБЕЗПЕКИ"
-                                DangerLevel.GREEN, null -> "БЕЗПЕЧНО"
+                            text = when {
+                                isNoRegion -> "СПОВІЩЕННЯ ВИМКНЕНО"
+                                dangerLevel == DangerLevel.RED -> "ЧЕРВОНИЙ РІВЕНЬ НЕБЕЗПЕКИ"
+                                dangerLevel == DangerLevel.YELLOW -> "ЖОВТИЙ РІВЕНЬ НЕБЕЗПЕКИ"
+                                else -> "БЕЗПЕЧНО"
                             },
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold,
@@ -526,9 +547,12 @@ private fun MainAlertStatusPage(
                     Spacer(Modifier.height(14.dp))
 
                     // Current Alarm Status Title
-                    val activeAlert = currentAlert?.takeIf { it.isActive }
+                    val activeAlert = if (isNoRegion) null else currentAlert?.takeIf { it.isActive }
                     Text(
-                        text = activeAlert?.title ?: "Тривоги немає",
+                        text = when {
+                            isNoRegion -> "Регіон не обрано"
+                            else -> activeAlert?.title ?: "Тривоги немає"
+                        },
                         style = MaterialTheme.typography.headlineMedium,
                         fontWeight = FontWeight.Bold,
                         color = animatedOnContainer,
@@ -538,7 +562,10 @@ private fun MainAlertStatusPage(
                     Spacer(Modifier.height(8.dp))
 
                     Text(
-                        text = activeAlert?.text ?: "У вашому регіоні наразі все спокійно",
+                        text = when {
+                            isNoRegion -> "Оберіть регіон, щоб отримувати сповіщення про тривоги та вібрацію."
+                            else -> activeAlert?.text ?: "У вашому регіоні наразі все спокійно"
+                        },
                         style = MaterialTheme.typography.bodyLarge,
                         color = animatedOnContainer.copy(alpha = 0.88f),
                         textAlign = TextAlign.Center
@@ -614,13 +641,22 @@ private fun MainAlertStatusPage(
             )
             Spacer(modifier = Modifier.width(10.dp))
             Text(
-                text = "Обрати інший регіон",
+                text = if (isNoRegion) "Обрати регіон" else "Обрати інший регіон",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold
             )
         }
 
-        Spacer(modifier = Modifier.height(14.dp))
+        if (!isNoRegion) {
+            TextButton(onClick = onClearRegionClick) {
+                Text(
+                    text = "Прибрати регіон (вимкнути сповіщення)",
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
+        } else {
+            Spacer(modifier = Modifier.height(14.dp))
+        }
     }
 }
 
@@ -629,19 +665,15 @@ private fun MainAlertStatusPage(
 private fun SettingsPage(
     modifier: Modifier = Modifier,
     savedUrl: String,
-    savedApiToken: String,
     regionsSource: RegionsSourceState,
     connectedNodesCount: Int,
     isVerifyingServer: Boolean,
     verifyMessage: String?,
     verifySuccess: Boolean?,
-    onSaveAndSync: (String, String) -> Unit,
+    onSaveAndSync: (String) -> Unit,
     onRefreshRegionsOnly: () -> Unit
 ) {
     var urlDraft by remember(savedUrl) { mutableStateOf(savedUrl) }
-    var tokenDraft by remember(savedApiToken) { mutableStateOf(savedApiToken) }
-
-    val isOfficialApiSelected = urlDraft.contains("api.ukrainealarm.com", ignoreCase = true)
 
     Column(
         modifier = modifier,
@@ -666,64 +698,23 @@ private fun SettingsPage(
                     fontWeight = FontWeight.SemiBold
                 )
                 Text(
-                    text = "Регіони та статуси завантажуються з UkraineAlarm API (api.ukrainealarm.com) напряму або через ваш бекенд-сервер.",
+                    text = "Регіони та статуси завантажуються через ваш бекенд-сервер Air Alert.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-
-                // Quick M3 Expressive Connected ButtonGroup presets
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)
-                ) {
-                    FilledTonalToggleButton(
-                        checked = !isOfficialApiSelected,
-                        onCheckedChange = { if (it) urlDraft = "http://10.0.2.2:8080" },
-                        shapes = ButtonGroupDefaults.connectedLeadingButtonShapes(),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text(
-                            text = "Бекенд",
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    FilledTonalToggleButton(
-                        checked = isOfficialApiSelected,
-                        onCheckedChange = { if (it) urlDraft = BackendClient.UKRAINE_ALARM_API_URL },
-                        shapes = ButtonGroupDefaults.connectedTrailingButtonShapes(),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text(
-                            text = "UkraineAlarm API",
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
 
                 OutlinedTextField(
                     value = urlDraft,
                     onValueChange = { urlDraft = it },
                     label = { Text("URL сервера тривог") },
-                    placeholder = { Text("https://api.ukrainealarm.com") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(18.dp),
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                OutlinedTextField(
-                    value = tokenDraft,
-                    onValueChange = { tokenDraft = it },
-                    label = { Text("API-токен UkraineAlarm") },
-                    placeholder = { Text("Потрібен лише для прямого api.ukrainealarm.com") },
+                    placeholder = { Text("https://alerts.example.org") },
                     singleLine = true,
                     shape = RoundedCornerShape(18.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
 
                 Button(
-                    onClick = { onSaveAndSync(urlDraft, tokenDraft) },
+                    onClick = { onSaveAndSync(urlDraft) },
                     enabled = !isVerifyingServer && urlDraft.isNotBlank(),
                     modifier = Modifier
                         .fillMaxWidth()

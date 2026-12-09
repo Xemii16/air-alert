@@ -1,6 +1,8 @@
 package ua.alert.phone.service
 
+import android.content.Context
 import android.util.Log
+import com.google.firebase.messaging.FirebaseMessaging
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -33,6 +35,8 @@ class AirAlertFirebaseMessagingService : FirebaseMessagingService() {
         val data = remoteMessage.data
         if (data.isEmpty()) return
 
+        initPersistedState(applicationContext)
+
         val rawAlarmType = data["alarmType"]?.takeIf { it.isNotBlank() }
             ?: data["alertType"]
             ?: "AIR"
@@ -41,7 +45,24 @@ class AirAlertFirebaseMessagingService : FirebaseMessagingService() {
             return
         }
 
-        val regionId = data["regionId"] ?: "31"
+        val regionId = data["regionId"]?.trim()?.takeIf { it.isNotEmpty() } ?: "31"
+        val subscribedIds = BackendClient.getInstance(applicationContext)
+            .selectedRegion
+            .value
+            .allSubscribedIds()
+            .toSet()
+        if (regionId !in subscribedIds) {
+            Log.i(
+                TAG,
+                "Ignoring FCM push for unsubscribed regionId=$regionId (subscribed=$subscribedIds); auto-unsubscribing from topic 'region_$regionId'"
+            )
+            try {
+                FirebaseMessaging.getInstance().unsubscribeFromTopic("region_$regionId")
+            } catch (_: Exception) {
+            }
+            return
+        }
+
         val regionName = data["regionName"] ?: BackendClient.getInstance(this).selectedRegion.value.activeRegionName
         val hasSnapshotField = data.containsKey("activeAlertLevels")
         val parsedLevels = ActiveAlertLevel.fromJsonArray(data["activeAlertLevels"], rawAlarmType)
@@ -90,7 +111,7 @@ class AirAlertFirebaseMessagingService : FirebaseMessagingService() {
                 "danger=$dangerLevel, levels=${alertEvent.activeAlertLevels.size}, " +
                 "eventReason='$eventReason', watchAction=$watchAction"
         )
-        updateCurrentAlertState(alertEvent)
+        updateCurrentAlertState(applicationContext, alertEvent)
 
         if (watchAction == WatchAction.NONE) {
             return
@@ -122,12 +143,45 @@ class AirAlertFirebaseMessagingService : FirebaseMessagingService() {
 
     companion object {
         private const val TAG = "AirAlertFcmService"
+        private const val PREFS_NAME = "air_alert_state_prefs"
+        private const val KEY_CURRENT_ALERT_JSON = "current_alert_event_json"
+
+        @Volatile
+        private var persistedInitialized = false
 
         private val _currentAlertState = MutableStateFlow<AlertEvent?>(null)
         val currentAlertState: StateFlow<AlertEvent?> = _currentAlertState.asStateFlow()
 
+        fun initPersistedState(context: Context) {
+            if (persistedInitialized) return
+            synchronized(this) {
+                if (persistedInitialized) return
+                val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                val raw = prefs.getString(KEY_CURRENT_ALERT_JSON, null)
+                if (_currentAlertState.value == null && !raw.isNullOrBlank()) {
+                    try {
+                        _currentAlertState.value = AlertEvent.fromJson(raw)
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Failed to restore persisted AlertEvent: ${e.message}")
+                    }
+                }
+                persistedInitialized = true
+            }
+        }
+
         fun updateCurrentAlertState(event: AlertEvent?) {
             _currentAlertState.value = event
+        }
+
+        fun updateCurrentAlertState(context: Context, event: AlertEvent?) {
+            persistedInitialized = true
+            _currentAlertState.value = event
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            if (event == null) {
+                prefs.edit().remove(KEY_CURRENT_ALERT_JSON).apply()
+            } else {
+                prefs.edit().putString(KEY_CURRENT_ALERT_JSON, event.toJson()).apply()
+            }
         }
     }
 }

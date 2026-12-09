@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import android.util.Log
 import com.google.firebase.messaging.FirebaseMessaging
 import java.io.BufferedReader
+import java.io.File
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
@@ -23,7 +24,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
-import org.json.JSONArray
 import org.json.JSONObject
 import ua.alert.phone.service.AirAlertFirebaseMessagingService
 import ua.alert.phone.service.PhoneAlertAlarmService
@@ -57,6 +57,7 @@ class BackendClient private constructor(context: Context) {
 
     private val appContext = context.applicationContext
     private val prefs: SharedPreferences = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val regionsCacheFile = File(appContext.filesDir, REGIONS_CACHE_FILE_NAME)
     private val clientScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val topicSyncMutex = Mutex()
     @Volatile
@@ -70,9 +71,6 @@ class BackendClient private constructor(context: Context) {
 
     private val _backendUrl = MutableStateFlow(loadBackendUrl())
     val backendUrl: StateFlow<String> = _backendUrl.asStateFlow()
-
-    private val _apiToken = MutableStateFlow(loadApiToken())
-    val apiToken: StateFlow<String> = _apiToken.asStateFlow()
 
     private val _regionsTree = MutableStateFlow(loadInitialRegions())
     val regionsTree: StateFlow<List<RegionNode>> = _regionsTree.asStateFlow()
@@ -89,9 +87,55 @@ class BackendClient private constructor(context: Context) {
     )
     val regionsSourceState: StateFlow<RegionsSourceState> = _regionsSourceState.asStateFlow()
 
+    init {
+        AirAlertFirebaseMessagingService.initPersistedState(appContext)
+    }
+
     private fun hasValidLiveCache(tree: List<RegionNode> = _regionsTree.value): Boolean {
-        return prefs.contains(KEY_CACHED_REGIONS_JSON) &&
+        return regionsCacheFile.isFile &&
             tree.count { it.regionChildIds.isNotEmpty() } > 6
+    }
+
+    private fun isRegionsCacheFresh(): Boolean {
+        if (!hasValidLiveCache()) return false
+        val cachedAtMs = prefs.getLong(KEY_REGIONS_CACHED_AT_MS, 0L)
+        return isRegionsCacheFreshTimestamp(cachedAtMs)
+    }
+
+    private fun readRegionsCacheFile(): String? {
+        return try {
+            if (regionsCacheFile.isFile) regionsCacheFile.readText(Charsets.UTF_8) else null
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to read regions cache file: ${e.message}")
+            null
+        }
+    }
+
+    private fun writeRegionsCacheFile(rawJson: String) {
+        try {
+            regionsCacheFile.parentFile?.mkdirs()
+            val tempFile = File(regionsCacheFile.parentFile, "$REGIONS_CACHE_FILE_NAME.tmp")
+            tempFile.writeText(rawJson, Charsets.UTF_8)
+            if (regionsCacheFile.exists() && !regionsCacheFile.delete()) {
+                Log.w(TAG, "Could not remove previous regions cache file before replace")
+            }
+            if (!tempFile.renameTo(regionsCacheFile)) {
+                regionsCacheFile.writeText(rawJson, Charsets.UTF_8)
+                tempFile.delete()
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to write regions cache file: ${e.message}")
+        }
+    }
+
+    private fun deleteRegionsCacheFile() {
+        try {
+            if (regionsCacheFile.exists()) {
+                regionsCacheFile.delete()
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to delete regions cache file: ${e.message}")
+        }
     }
 
     private fun loadIsServerConfigured(): Boolean {
@@ -107,34 +151,36 @@ class BackendClient private constructor(context: Context) {
         return prefs.getString(KEY_BACKEND_URL, "") ?: ""
     }
 
-    private fun loadApiToken(): String {
-        return prefs.getString(KEY_UKRAINE_ALARM_TOKEN, "") ?: ""
-    }
-
     private fun loadInitialRegions(): List<RegionNode> {
-        val cachedJson = prefs.getString(KEY_CACHED_REGIONS_JSON, null)
-        if (!cachedJson.isNullOrBlank()) {
-            val parsed = RegionNode.parseStatesList(cachedJson)
+        val fileCachedJson = readRegionsCacheFile()
+        if (!fileCachedJson.isNullOrBlank()) {
+            val parsed = RegionNode.parseStatesListOrEmpty(fileCachedJson)
             if (parsed.isNotEmpty()) return parsed
         }
+        val legacyCachedJson = prefs.getString(KEY_CACHED_REGIONS_JSON, null)
+        if (!legacyCachedJson.isNullOrBlank()) {
+            val parsed = RegionNode.parseStatesListOrEmpty(legacyCachedJson)
+            if (parsed.isNotEmpty()) {
+                writeRegionsCacheFile(legacyCachedJson)
+                prefs.edit()
+                    .putLong(KEY_REGIONS_CACHED_AT_MS, System.currentTimeMillis())
+                    .remove(KEY_CACHED_REGIONS_JSON)
+                    .apply()
+                return parsed
+            }
+        }
         return RegionNode.defaultUkraineRegions()
-    }
-
-    private fun isDirectUkraineAlarmApi(url: String = _backendUrl.value): Boolean {
-        return url.trim().contains("api.ukrainealarm.com", ignoreCase = true)
     }
 
     fun normalizeServerUrl(rawUrl: String): String = normalizeUrl(rawUrl)
 
     /**
-     * Pings the candidate server and cryptographically/structurally verifies
-     * it is an authentic Air-Alert backend (/api/v1/ping with challenge echo
-     * and service="air-alert-backend") or authorized UkraineAlarm API v3 server.
+     * Pings the candidate server and verifies it is an authentic Air-Alert backend
+     * (/api/v1/ping with challenge echo and service="air-alert-backend").
      */
-    suspend fun verifyServer(rawUrl: String, token: String = ""): Result<ServerPingInfo> =
+    suspend fun verifyServer(rawUrl: String): Result<ServerPingInfo> =
         withContext(Dispatchers.IO) {
             val normalizedUrl = normalizeServerUrl(rawUrl)
-            val cleanedToken = token.trim()
 
             if (normalizedUrl.isEmpty()) {
                 return@withContext Result.failure(IllegalArgumentException("Введіть URL сервера тривог"))
@@ -146,44 +192,8 @@ class BackendClient private constructor(context: Context) {
                 return@withContext Result.failure(IllegalArgumentException("Некоректний формат URL"))
             }
 
-            val directApi = isDirectUkraineAlarmApi(normalizedUrl)
-            if (directApi && cleanedToken.isEmpty()) {
-                return@withContext Result.failure(
-                    IllegalArgumentException("Для api.ukrainealarm.com потрібен API-токен")
-                )
-            }
-
             val startNs = System.nanoTime()
             try {
-                if (directApi) {
-                    val (code, body) = executeGet(
-                        endpoint = "$normalizedUrl/api/v3/regions",
-                        authHeader = cleanedToken
-                    )
-                    val latencyMs = (System.nanoTime() - startNs) / 1_000_000L
-                    if (code !in 200..299 || body.isNullOrBlank()) {
-                        return@withContext Result.failure(
-                            IllegalStateException("UkraineAlarm API повернуло HTTP $code. Перевірте токен.")
-                        )
-                    }
-                    val states = RegionNode.parseStatesList(body)
-                    if (states.isEmpty()) {
-                        return@withContext Result.failure(
-                            IllegalStateException("Отримана відповідь не містить списку регіонів UkraineAlarm.")
-                        )
-                    }
-                    return@withContext Result.success(
-                        ServerPingInfo(
-                            normalizedUrl = normalizedUrl,
-                            serviceName = "ukrainealarm-api-v3",
-                            apiVersion = 3,
-                            ukraineAlarmConfigured = true,
-                            regionsCount = states.size,
-                            latencyMs = latencyMs
-                        )
-                    )
-                }
-
                 val challenge = UUID.randomUUID().toString()
                 val encodedChallenge = URLEncoder.encode(challenge, "UTF-8")
                 val (code, body) = executeGet(
@@ -216,36 +226,35 @@ class BackendClient private constructor(context: Context) {
      * Verifies the server via /api/v1/ping, saves it as configured, and syncs
      * regions, device registration, Watch region, and initial alert status.
      */
-    suspend fun verifyAndSaveServer(rawUrl: String, token: String = ""): Result<ServerPingInfo> {
-        val pingResult = verifyServer(rawUrl, token)
+    suspend fun verifyAndSaveServer(rawUrl: String): Result<ServerPingInfo> {
+        val pingResult = verifyServer(rawUrl)
         if (pingResult.isFailure) return pingResult
 
         val info = pingResult.getOrThrow()
-        saveBackendSettings(info.normalizedUrl, token.trim(), markConfigured = true)
-        fetchRegionsFromBackend(forceRefresh = true)
+        saveBackendSettings(info.normalizedUrl, markConfigured = true)
+        fetchRegionsFromBackend(forceRefresh = false)
         ensureTopicSubscriptions(_selectedRegion.value, forceResubscribe = true)
         val wearSender = PhoneWearMessageSender(appContext)
         wearSender.syncSetupState(true)
         wearSender.syncSelectedRegion(_selectedRegion.value)
-        fetchCurrentAlertStatus(_selectedRegion.value)
+        if (!_selectedRegion.value.isEmpty) {
+            fetchCurrentAlertStatus(_selectedRegion.value)
+        }
         return Result.success(info)
     }
 
-    fun saveBackendSettings(url: String, token: String = _apiToken.value, markConfigured: Boolean = true) {
+    fun saveBackendSettings(url: String, markConfigured: Boolean = true) {
         val cleanedUrl = normalizeServerUrl(url)
-        val cleanedToken = token.trim()
         prefs.edit()
             .putString(KEY_BACKEND_URL, cleanedUrl)
-            .putString(KEY_UKRAINE_ALARM_TOKEN, cleanedToken)
             .putBoolean(KEY_SERVER_CONFIGURED, markConfigured && cleanedUrl.isNotEmpty())
             .apply()
         _backendUrl.value = cleanedUrl
-        _apiToken.value = cleanedToken
         _isServerConfigured.value = markConfigured && cleanedUrl.isNotEmpty()
     }
 
     fun saveBackendUrl(url: String) {
-        saveBackendSettings(url, _apiToken.value)
+        saveBackendSettings(url)
     }
 
     fun resetServerSetup() {
@@ -253,7 +262,26 @@ class BackendClient private constructor(context: Context) {
         _isServerConfigured.value = false
     }
 
+    suspend fun clearSelectedRegion(): Boolean {
+        prefs.edit()
+            .putString(KEY_SELECTED_REGION, SelectedRegionConfig.NONE.toJson())
+            .putBoolean(KEY_TOPIC_SYNC_PENDING, true)
+            .apply()
+        _selectedRegion.value = SelectedRegionConfig.NONE
+        _isTopicSyncPending.value = true
+        AirAlertFirebaseMessagingService.updateCurrentAlertState(appContext, null)
+        PhoneAlertAlarmService.stopFromPhoneDismiss(appContext)
+        ensureTopicSubscriptions(SelectedRegionConfig.NONE)
+        val wearSender = PhoneWearMessageSender(appContext)
+        wearSender.syncSelectedRegion(SelectedRegionConfig.NONE)
+        wearSender.sendStopAlert()
+        return true
+    }
+
     suspend fun updateSelectedRegion(newRegion: SelectedRegionConfig): Boolean {
+        if (newRegion.isEmpty) {
+            return clearSelectedRegion()
+        }
         prefs.edit()
             .putString(KEY_SELECTED_REGION, newRegion.toJson())
             .putBoolean(KEY_TOPIC_SYNC_PENDING, true)
@@ -268,8 +296,18 @@ class BackendClient private constructor(context: Context) {
         return true
     }
 
-    suspend fun fetchRegionsFromBackend(forceRefresh: Boolean = true): List<RegionNode> =
+    suspend fun fetchRegionsFromBackend(forceRefresh: Boolean = false): List<RegionNode> =
         withContext(Dispatchers.IO) {
+            if (!forceRefresh && isRegionsCacheFresh()) {
+                _regionsSourceState.value = RegionsSourceState(
+                    isLoading = false,
+                    isLiveFromApi = true,
+                    stateCount = _regionsTree.value.size,
+                    errorMessage = null
+                )
+                return@withContext _regionsTree.value
+            }
+
             val baseUrl = _backendUrl.value.trim().trimEnd('/')
             if (baseUrl.isEmpty()) {
                 return@withContext _regionsTree.value
@@ -280,39 +318,25 @@ class BackendClient private constructor(context: Context) {
                 errorMessage = null
             )
 
-            val token = _apiToken.value.trim()
-            val directApi = isDirectUkraineAlarmApi(baseUrl)
-
-            if (directApi && token.isEmpty()) {
-                val msg = "Потрібен API-токен UkraineAlarm для прямого запиту api.ukrainealarm.com"
-                _regionsSourceState.value = RegionsSourceState(
-                    isLoading = false,
-                    isLiveFromApi = hasValidLiveCache(),
-                    stateCount = _regionsTree.value.size,
-                    errorMessage = msg
-                )
-                return@withContext _regionsTree.value
-            }
-
-            val endpoint = if (directApi) {
-                "$baseUrl/api/v3/regions"
-            } else {
-                val suffix = if (forceRefresh) "?refresh=true" else ""
-                "$baseUrl/api/v1/regions$suffix"
-            }
+            val suffix = if (forceRefresh) "?refresh=true" else ""
+            val endpoint = "$baseUrl/api/v1/regions$suffix"
 
             try {
                 val resp = executeGetWithHeaders(
                     endpoint = endpoint,
-                    authHeader = if (directApi) token else null
+                    authHeader = null
                 )
                 val code = resp.code
                 val body = resp.body
                 if (code in 200..299 && body != null) {
                     val parsed = RegionNode.parseStatesListOrEmpty(body)
-                    val isLive = directApi || !resp.regionsSource.equals("fallback", ignoreCase = true)
+                    val isLive = !resp.regionsSource.equals("fallback", ignoreCase = true)
                     if (parsed.isNotEmpty() && isLive) {
-                        prefs.edit().putString(KEY_CACHED_REGIONS_JSON, body).apply()
+                        writeRegionsCacheFile(body)
+                        prefs.edit()
+                            .putLong(KEY_REGIONS_CACHED_AT_MS, System.currentTimeMillis())
+                            .remove(KEY_CACHED_REGIONS_JSON)
+                            .apply()
                         _regionsTree.value = parsed
                         _regionsSourceState.value = RegionsSourceState(
                             isLoading = false,
@@ -325,7 +349,11 @@ class BackendClient private constructor(context: Context) {
                     if (parsed.isNotEmpty()) {
                         val hasCachedLive = hasValidLiveCache()
                         if (!hasCachedLive) {
-                            prefs.edit().remove(KEY_CACHED_REGIONS_JSON).apply()
+                            deleteRegionsCacheFile()
+                            prefs.edit()
+                                .remove(KEY_REGIONS_CACHED_AT_MS)
+                                .remove(KEY_CACHED_REGIONS_JSON)
+                                .apply()
                             _regionsTree.value = parsed
                         }
                         val fallbackMsg = resp.regionsError?.takeIf { it.isNotBlank() }?.let {
@@ -367,55 +395,27 @@ class BackendClient private constructor(context: Context) {
     suspend fun fetchCurrentAlertStatus(
         region: SelectedRegionConfig = _selectedRegion.value
     ): Result<AlertEvent> = withContext(Dispatchers.IO) {
+        if (region.isEmpty) {
+            AirAlertFirebaseMessagingService.updateCurrentAlertState(appContext, null)
+            return@withContext Result.success(buildAllClearEvent(region))
+        }
+
         val baseUrl = _backendUrl.value.trim().trimEnd('/')
         if (baseUrl.isEmpty()) {
             return@withContext Result.failure(IllegalStateException("Сервер тривог ще не налаштовано"))
         }
 
-        val token = _apiToken.value.trim()
-        val directApi = isDirectUkraineAlarmApi(baseUrl)
-
-        if (directApi && token.isEmpty()) {
-            return@withContext Result.failure(
-                IllegalStateException("Вкажіть API-токен UkraineAlarm у Налаштуваннях")
-            )
-        }
-
         try {
-            if (directApi) {
-                val idsToCheck = region.allSubscribedIds().asReversed()
-                var matchedActiveEvent: AlertEvent? = null
-
-                for (regionId in idsToCheck) {
-                    val (code, body) = executeGet(
-                        endpoint = "$baseUrl/api/v3/alerts/$regionId",
-                        authHeader = token
-                    )
-                    if (code !in 200..299 || body == null) {
-                        return@withContext Result.failure(IllegalStateException("API повернуло HTTP $code"))
-                    }
-                    val parsed = parseDirectUkraineAlarmAlerts(body, region)
-                    if (parsed != null && parsed.isActive) {
-                        matchedActiveEvent = parsed
-                        break
-                    }
-                }
-
-                val finalEvent = matchedActiveEvent ?: buildAllClearEvent(region)
-                syncAlertStateAndNotifyWatch(finalEvent)
-                return@withContext Result.success(finalEvent)
-            } else {
-                val (code, body) = executeGet(
-                    endpoint = "$baseUrl/api/v1/alerts/${region.activeRegionId}",
-                    authHeader = null
-                )
-                if (code !in 200..299 || body == null) {
-                    return@withContext Result.failure(IllegalStateException("Сервер повернув HTTP $code"))
-                }
-                val finalEvent = parseBackendAlertStatus(body, region)
-                syncAlertStateAndNotifyWatch(finalEvent)
-                return@withContext Result.success(finalEvent)
+            val (code, body) = executeGet(
+                endpoint = "$baseUrl/api/v1/alerts/${region.activeRegionId}",
+                authHeader = null
+            )
+            if (code !in 200..299 || body == null) {
+                return@withContext Result.failure(IllegalStateException("Сервер повернув HTTP $code"))
             }
+            val finalEvent = parseBackendAlertStatus(body, region)
+            syncAlertStateAndNotifyWatch(finalEvent)
+            return@withContext Result.success(finalEvent)
         } catch (e: Exception) {
             Log.w(TAG, "Error fetching active alert status: ${e.message}")
             return@withContext Result.failure(IllegalStateException("Сервер недоступний"))
@@ -432,7 +432,7 @@ class BackendClient private constructor(context: Context) {
         val previous = AirAlertFirebaseMessagingService.currentAlertState.value
         val watchAction = AlertTransitionPolicy.evaluate(previous, finalEvent)
 
-        AirAlertFirebaseMessagingService.updateCurrentAlertState(finalEvent)
+        AirAlertFirebaseMessagingService.updateCurrentAlertState(appContext, finalEvent)
         val wearSender = PhoneWearMessageSender(appContext)
         when (watchAction) {
             WatchAction.TRIGGER_ALARM -> {
@@ -449,83 +449,6 @@ class BackendClient private constructor(context: Context) {
             }
             WatchAction.NONE -> Unit
         }
-    }
-
-    private fun parseDirectUkraineAlarmAlerts(
-        jsonBody: String,
-        selected: SelectedRegionConfig
-    ): AlertEvent? {
-        val trimmed = jsonBody.trim()
-        if (!trimmed.startsWith("[")) return null
-        val regionsArray = JSONArray(trimmed)
-        val aggregatedLevels = mutableListOf<ActiveAlertLevel>()
-        var resolvedRegionId = selected.activeRegionId
-        var resolvedRegionName = selected.activeRegionName
-
-        for (i in 0 until regionsArray.length()) {
-            val regionObj = regionsArray.optJSONObject(i) ?: continue
-            val activeAlerts = regionObj.optJSONArray("activeAlerts") ?: continue
-            if (activeAlerts.length() == 0) continue
-
-            val regionIdFromObj = regionObj.optString("regionId", "").trim()
-            val regionNameFromObj = regionObj.optString("regionName", "").trim()
-            if (regionIdFromObj.isNotEmpty()) resolvedRegionId = regionIdFromObj
-            if (regionNameFromObj.isNotEmpty()) resolvedRegionName = regionNameFromObj
-
-            for (j in 0 until activeAlerts.length()) {
-                val alertObj = activeAlerts.optJSONObject(j) ?: continue
-                val rawType = alertObj.optString("type")
-                    .ifBlank { alertObj.optString("alertType", "AIR") }
-                    .trim()
-                    .uppercase()
-                if (AlertTransitionPolicy.isIgnoredAlarmType(rawType)) continue
-
-                val threat = ThreatType.fromApiType(rawType)
-                val nestedLevels = ActiveAlertLevel.fromJsonArray(
-                    alertObj.optJSONArray("activeAlertLevels")?.toString(),
-                    rawType
-                )
-                if (nestedLevels.isNotEmpty()) {
-                    aggregatedLevels.addAll(nestedLevels)
-                } else {
-                    val levelStr = alertObj.optString("alertLevel", "")
-                    val level = if (levelStr.isNotBlank()) {
-                        ActiveAlertLevel.parseDangerLevel(levelStr)
-                    } else {
-                        threat.defaultDangerLevel
-                    }
-                    aggregatedLevels.add(
-                        ActiveAlertLevel(
-                            alertLevel = level,
-                            reason = alertObj.optString("reason", "").trim(),
-                            createdAt = alertObj.optString("lastUpdate")
-                                .ifBlank { alertObj.optString("startDate", "") }
-                                .trim(),
-                            alarmType = rawType
-                        )
-                    )
-                }
-            }
-        }
-
-        if (aggregatedLevels.isEmpty()) return null
-        val primaryLevel = aggregatedLevels.firstOrNull { it.alertLevel == DangerLevel.RED } ?: aggregatedLevels.first()
-        val primaryThreat = ThreatType.fromApiType(primaryLevel.alarmType)
-        val overallDanger = AlertEvent.computeOverallDangerLevel(true, aggregatedLevels, primaryThreat)
-
-        return AlertEvent(
-            regionId = resolvedRegionId,
-            threatType = primaryThreat,
-            dangerLevel = overallDanger,
-            region = resolvedRegionName,
-            title = primaryThreat.ukrainianLabel,
-            text = primaryThreat.instructionText,
-            timestamp = System.currentTimeMillis(),
-            isActive = true,
-            alarmType = primaryLevel.alarmType,
-            activeAlertLevels = aggregatedLevels,
-            eventReason = primaryLevel.reason
-        )
     }
 
     private fun parseBackendAlertStatus(
@@ -738,12 +661,20 @@ class BackendClient private constructor(context: Context) {
         private const val PREFS_NAME = "air_alert_backend_prefs"
         private const val KEY_SELECTED_REGION = "selected_region_json"
         private const val KEY_BACKEND_URL = "backend_url"
-        private const val KEY_UKRAINE_ALARM_TOKEN = "ukraine_alarm_api_token"
         private const val KEY_CACHED_REGIONS_JSON = "cached_regions_json"
+        private const val KEY_REGIONS_CACHED_AT_MS = "regions_cached_at_ms"
         private const val KEY_SERVER_CONFIGURED = "is_server_configured"
         private const val KEY_SYNCED_FCM_TOPICS = "synced_fcm_topics"
         private const val KEY_TOPIC_SYNC_PENDING = "topic_sync_pending"
-        const val UKRAINE_ALARM_API_URL = "https://api.ukrainealarm.com"
+        private const val REGIONS_CACHE_FILE_NAME = "regions_cache.json"
+        const val REGIONS_CACHE_TTL_MS = 7L * 24L * 60L * 60L * 1000L
+
+        fun isRegionsCacheFreshTimestamp(
+            cachedAtMs: Long,
+            nowMs: Long = System.currentTimeMillis()
+        ): Boolean {
+            return cachedAtMs > 0L && nowMs >= cachedAtMs && (nowMs - cachedAtMs) < REGIONS_CACHE_TTL_MS
+        }
 
         @Volatile
         private var INSTANCE: BackendClient? = null
@@ -754,11 +685,7 @@ class BackendClient private constructor(context: Context) {
             if (!cleaned.startsWith("http://", ignoreCase = true) &&
                 !cleaned.startsWith("https://", ignoreCase = true)
             ) {
-                cleaned = if (cleaned.contains("api.ukrainealarm.com", ignoreCase = true)) {
-                    "https://$cleaned"
-                } else {
-                    "http://$cleaned"
-                }
+                cleaned = "http://$cleaned"
             }
             cleaned = cleaned.trimEnd('/')
             if (cleaned.endsWith("/api/v1", ignoreCase = true)) {

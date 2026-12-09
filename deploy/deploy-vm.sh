@@ -31,14 +31,8 @@ fi
 sudo mkdir -p "${APP_DIR}" "${CONF_DIR}"
 
 if [ ! -f "${CONF_DIR}/backend.env" ]; then
-    echo "==> Creating placeholder ${CONF_DIR}/backend.env (update with real tokens!)"
-    sudo install -m 0640 -o root -g airalert "${STAGING_DIR}/backend.env.example" "${CONF_DIR}/backend.env"
-fi
-if [ -s "${STAGING_DIR}/webhook-public-key.env" ]; then
-    echo "==> Updating WEBHOOK_PUBLIC_KEY_PEM in ${CONF_DIR}/backend.env..."
-    sudo sed -i '/^WEBHOOK_PUBLIC_KEY_PEM=/d' "${CONF_DIR}/backend.env"
-    sudo sed -i -e '$a\' "${CONF_DIR}/backend.env"
-    sudo sh -c "cat '${STAGING_DIR}/webhook-public-key.env' >> '${CONF_DIR}/backend.env'"
+    echo "ERROR: ${CONF_DIR}/backend.env is missing! Create it on the VM with real tokens before deploying." >&2
+    exit 1
 fi
 
 echo "==> Installing new backend JAR..."
