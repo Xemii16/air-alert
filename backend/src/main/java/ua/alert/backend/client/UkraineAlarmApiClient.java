@@ -69,6 +69,16 @@ public class UkraineAlarmApiClient {
         this(baseUrl, apiToken, callbackUrl, autoRegisterWebhook, null, Clock.systemUTC(), null);
     }
 
+    public UkraineAlarmApiClient(
+            String baseUrl,
+            String apiToken,
+            String callbackUrl,
+            boolean autoRegisterWebhook,
+            Environment environment
+    ) {
+        this(baseUrl, apiToken, callbackUrl, autoRegisterWebhook, environment, Clock.systemUTC(), null);
+    }
+
     @Autowired
     public UkraineAlarmApiClient(
             @Value("${ukrainealarm.api.base-url:https://api.ukrainealarm.com}") String baseUrl,
