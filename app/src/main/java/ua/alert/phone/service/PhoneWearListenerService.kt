@@ -44,6 +44,10 @@ class PhoneWearListenerService : WearableListenerService() {
                 serviceScope.launch {
                     val client = BackendClient.getInstance(applicationContext)
                     client.fetchCurrentAlertStatus(forceRefresh = true)
+                    AirAlertFirebaseMessagingService.initPersistedState(applicationContext)
+                    AirAlertFirebaseMessagingService.currentAlertState.value?.let { current ->
+                        PhoneWearMessageSender(applicationContext).syncAlertStatus(current)
+                    }
                 }
             }
             else -> {

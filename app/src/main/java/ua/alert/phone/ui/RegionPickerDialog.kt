@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -19,6 +21,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -41,9 +45,12 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -51,10 +58,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import ua.alert.phone.R
 import ua.alert.phone.i18n.localizedRegionTypeLabel
 import ua.alert.phone.network.RegionsSourceState
@@ -62,10 +74,60 @@ import ua.alert.phone.ui.theme.rememberSettingsSemanticColors
 import ua.alert.shared.RegionNode
 import ua.alert.shared.SelectedRegionConfig
 
-private data class SearchRegionMatch(
-    val path: List<RegionNode>
-) {
-    val node: RegionNode get() = path.last()
+private data class IndexedRegionEntry(
+    val path: List<RegionNode>,
+    val node: RegionNode,
+    val hasChildren: Boolean,
+    val searchNameLower: String,
+    val subtitle: String
+)
+
+private data class RegionSearchIndex(
+    val entries: List<IndexedRegionEntry> = emptyList(),
+    val pathById: Map<String, List<RegionNode>> = emptyMap()
+)
+
+private val SelectedRowShape = RoundedCornerShape(24.dp)
+private val SegmentedShapeSingle = RoundedCornerShape(20.dp)
+private val SegmentedShapeTop = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 4.dp, bottomEnd = 4.dp)
+private val SegmentedShapeMiddle = RoundedCornerShape(4.dp)
+private val SegmentedShapeBottom = RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp, bottomStart = 20.dp, bottomEnd = 20.dp)
+
+private fun buildRegionSearchIndex(
+    context: android.content.Context,
+    roots: List<RegionNode>
+): RegionSearchIndex {
+    if (roots.isEmpty()) return RegionSearchIndex()
+    val entries = ArrayList<IndexedRegionEntry>(1600)
+    val pathById = HashMap<String, List<RegionNode>>(1600)
+    fun dfs(nodes: List<RegionNode>, parentPath: List<RegionNode>, parentText: String) {
+        for (node in nodes) {
+            val path = parentPath + node
+            val hasChildren = node.regionChildIds.isNotEmpty()
+            val typeLabel = localizedRegionTypeLabel(context, node.regionType)
+            val subtitle = if (parentText.isNotEmpty()) "$typeLabel • $parentText" else typeLabel
+            entries.add(
+                IndexedRegionEntry(
+                    path = path,
+                    node = node,
+                    hasChildren = hasChildren,
+                    searchNameLower = node.regionName.lowercase(),
+                    subtitle = subtitle
+                )
+            )
+            pathById[node.regionId] = path
+            if (hasChildren) {
+                val nextParentText = if (parentText.isNotEmpty()) {
+                    "$parentText • ${node.regionName}"
+                } else {
+                    node.regionName
+                }
+                dfs(node.regionChildIds, path, nextParentText)
+            }
+        }
+    }
+    dfs(roots, emptyList(), "")
+    return RegionSearchIndex(entries = entries, pathById = pathById)
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
@@ -80,12 +142,28 @@ fun RegionPickerDialog(
     onRegionSelected: (SelectedRegionConfig) -> Unit
 ) {
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     val semanticColors = rememberSettingsSemanticColors()
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    val regionIndex by produceState(
+        initialValue = RegionSearchIndex(),
+        key1 = regionsTree,
+        key2 = context
+    ) {
+        value = withContext(Dispatchers.Default) {
+            buildRegionSearchIndex(context, regionsTree)
+        }
+    }
 
     var browsingPath by remember { mutableStateOf<List<RegionNode>>(emptyList()) }
-    var pendingSelectionPath by remember(regionsTree) {
-        val found = findPathInTree(regionsTree, currentRegion.activeRegionId)
-        mutableStateOf<List<RegionNode>?>(found.takeIf { it.isNotEmpty() })
+    var pendingSelectionPath by remember { mutableStateOf<List<RegionNode>?>(null) }
+    var hasUserModifiedSelection by remember { mutableStateOf(false) }
+    LaunchedEffect(regionIndex, currentRegion.activeRegionId) {
+        if (!hasUserModifiedSelection) {
+            pendingSelectionPath = regionIndex.pathById[currentRegion.activeRegionId]
+        }
     }
     var searchQuery by remember { mutableStateOf("") }
 
@@ -96,20 +174,41 @@ fun RegionPickerDialog(
         browsingPath.lastOrNull()?.regionChildIds ?: regionsTree
     }
 
-    val searchMatches: List<SearchRegionMatch> = remember(regionsTree, trimmedQuery) {
-        if (trimmedQuery.isEmpty()) emptyList() else flattenMatches(regionsTree, trimmedQuery)
+    val searchMatches by produceState(
+        initialValue = emptyList<IndexedRegionEntry>(),
+        key1 = regionIndex,
+        key2 = trimmedQuery
+    ) {
+        value = if (trimmedQuery.isEmpty()) {
+            emptyList()
+        } else {
+            withContext(Dispatchers.Default) {
+                val queryLower = trimmedQuery.lowercase()
+                val results = ArrayList<IndexedRegionEntry>(100)
+                for (entry in regionIndex.entries) {
+                    if (entry.searchNameLower.contains(queryLower)) {
+                        results.add(entry)
+                        if (results.size >= 100) break
+                    }
+                }
+                results
+            }
+        }
     }
 
     val pendingActiveId = pendingSelectionPath?.lastOrNull()?.regionId
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .fillMaxHeight(0.84f)
+                .fillMaxHeight(0.88f)
+                .imePadding()
+                .navigationBarsPadding()
                 .padding(horizontal = 24.dp)
         ) {
             // Sheet Header (Back arrow + Title) — matches Figma 06/07
@@ -215,6 +314,13 @@ fun RegionPickerDialog(
                     }
                 },
                 singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(
+                    onSearch = {
+                        focusManager.clearFocus()
+                        keyboardController?.hide()
+                    }
+                ),
                 shape = CircleShape,
                 colors = TextFieldDefaults.colors(
                     focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -311,34 +417,39 @@ fun RegionPickerDialog(
                                 key = { idx, match -> "${idx}_${match.node.regionId}" }
                             ) { index, match ->
                                 val node = match.node
-                                val hasChildren = node.regionChildIds.isNotEmpty()
+                                val hasChildren = match.hasChildren
                                 val isSelected = pendingActiveId == node.regionId
                                 val shape = if (isSelected) {
-                                    RoundedCornerShape(24.dp)
+                                    SelectedRowShape
                                 } else {
                                     segmentedRowShape(index, searchMatches.size)
                                 }
-                                val parentText = match.path.dropLast(1).joinToString(" • ") { it.regionName }
-                                val typeLabel = localizedRegionTypeLabel(context, node.regionType)
-                                val subtitle = if (parentText.isNotEmpty()) "$typeLabel • $parentText" else typeLabel
 
                                 RegionRowItem(
                                     title = node.regionName,
-                                    subtitle = subtitle,
+                                    subtitle = match.subtitle,
                                     isSelected = isSelected,
                                     hasChildren = hasChildren,
                                     checkColor = semanticColors.statusGreen,
                                     shape = shape,
                                     onClick = {
+                                        focusManager.clearFocus()
+                                        keyboardController?.hide()
                                         if (hasChildren) {
                                             browsingPath = match.path
                                             searchQuery = ""
                                         } else {
+                                            hasUserModifiedSelection = true
                                             pendingSelectionPath = match.path
                                         }
                                     },
                                     onQuickSelect = if (hasChildren) {
-                                        { pendingSelectionPath = match.path }
+                                        {
+                                            focusManager.clearFocus()
+                                            keyboardController?.hide()
+                                            hasUserModifiedSelection = true
+                                            pendingSelectionPath = match.path
+                                        }
                                     } else {
                                         null
                                     }
@@ -363,7 +474,7 @@ fun RegionPickerDialog(
                                 if (parentNode != null) {
                                     val isParentSelected = pendingActiveId == parentNode.regionId
                                     val shape = if (isParentSelected) {
-                                        RoundedCornerShape(24.dp)
+                                        SelectedRowShape
                                     } else {
                                         segmentedRowShape(0, totalItems)
                                     }
@@ -375,7 +486,10 @@ fun RegionPickerDialog(
                                             hasChildren = false,
                                             checkColor = semanticColors.statusGreen,
                                             shape = shape,
-                                            onClick = { pendingSelectionPath = stepPath }
+                                            onClick = {
+                                                hasUserModifiedSelection = true
+                                                pendingSelectionPath = stepPath
+                                            }
                                         )
                                     }
                                 }
@@ -385,7 +499,7 @@ fun RegionPickerDialog(
                                     val hasChildren = node.regionChildIds.isNotEmpty()
                                     val isSelected = pendingActiveId == node.regionId
                                     val shape = if (isSelected) {
-                                        RoundedCornerShape(24.dp)
+                                        SelectedRowShape
                                     } else {
                                         segmentedRowShape(visualIndex, totalItems)
                                     }
@@ -402,6 +516,7 @@ fun RegionPickerDialog(
                                             if (hasChildren) {
                                                 browsingPath = nextPath
                                             } else {
+                                                hasUserModifiedSelection = true
                                                 pendingSelectionPath = nextPath
                                             }
                                         }
@@ -547,46 +662,11 @@ private fun RegionRowItem(
     }
 }
 
-private fun findPathInTree(roots: List<RegionNode>, targetId: String): List<RegionNode> {
-    if (targetId.isBlank()) return emptyList()
-    for (node in roots) {
-        if (node.regionId == targetId) return listOf(node)
-        if (node.regionChildIds.isNotEmpty()) {
-            val childPath = findPathInTree(node.regionChildIds, targetId)
-            if (childPath.isNotEmpty()) return listOf(node) + childPath
-        }
-    }
-    return emptyList()
-}
-
-private fun flattenMatches(
-    roots: List<RegionNode>,
-    query: String,
-    prefix: List<RegionNode> = emptyList(),
-    maxResults: Int = 100
-): List<SearchRegionMatch> {
-    val results = mutableListOf<SearchRegionMatch>()
-    fun dfs(nodes: List<RegionNode>, path: List<RegionNode>) {
-        for (node in nodes) {
-            if (results.size >= maxResults) return
-            val nextPath = path + node
-            if (node.regionName.contains(query, ignoreCase = true)) {
-                results.add(SearchRegionMatch(nextPath))
-            }
-            if (node.regionChildIds.isNotEmpty() && results.size < maxResults) {
-                dfs(node.regionChildIds, nextPath)
-            }
-        }
-    }
-    dfs(roots, prefix)
-    return results
-}
-
 private fun segmentedRowShape(index: Int, totalCount: Int): RoundedCornerShape {
     return when {
-        totalCount <= 1 -> RoundedCornerShape(20.dp)
-        index == 0 -> RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 4.dp, bottomEnd = 4.dp)
-        index == totalCount - 1 -> RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp, bottomStart = 20.dp, bottomEnd = 20.dp)
-        else -> RoundedCornerShape(4.dp)
+        totalCount <= 1 -> SegmentedShapeSingle
+        index == 0 -> SegmentedShapeTop
+        index == totalCount - 1 -> SegmentedShapeBottom
+        else -> SegmentedShapeMiddle
     }
 }

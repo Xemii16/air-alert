@@ -253,7 +253,7 @@ fun WearMorphingRefreshEmblem(
     }
 
     val transition = rememberInfiniteTransition(label = "wear_refresh_morph")
-    val phase by transition.animateFloat(
+    val phaseState = transition.animateFloat(
         initialValue = 0f,
         targetValue = 3f,
         animationSpec = infiniteRepeatable(
@@ -262,7 +262,7 @@ fun WearMorphingRefreshEmblem(
         ),
         label = "wear_morph_phase"
     )
-    val rotation by transition.animateFloat(
+    val rotationState = transition.animateFloat(
         initialValue = 0f,
         targetValue = 360f,
         animationSpec = infiniteRepeatable(
@@ -271,7 +271,7 @@ fun WearMorphingRefreshEmblem(
         ),
         label = "wear_morph_rotation"
     )
-    val scale by transition.animateFloat(
+    val scaleState = transition.animateFloat(
         initialValue = 0.95f,
         targetValue = 1.04f,
         animationSpec = infiniteRepeatable(
@@ -281,26 +281,27 @@ fun WearMorphingRefreshEmblem(
         label = "wear_morph_scale"
     )
 
-    val index = phase.toInt().coerceIn(0, 2)
-    val rawProgress = (phase - index).coerceIn(0f, 1f)
-    val easedProgress = FastOutSlowInEasing.transform(rawProgress)
-    val activeMorph = morphs[index]
-
     Box(
         modifier = modifier
             .graphicsLayer {
-                rotationZ = rotation
-                scaleX = scale
-                scaleY = scale
+                rotationZ = rotationState.value
+                val s = scaleState.value
+                scaleX = s
+                scaleY = s
             }
             .drawWithCache {
                 val androidPath = android.graphics.Path()
+                val composePath = androidPath.asComposePath()
                 val matrix = Matrix().apply { setScale(size.width, size.height) }
                 onDrawBehind {
+                    val phase = phaseState.value
+                    val index = phase.toInt().coerceIn(0, 2)
+                    val rawProgress = (phase - index).coerceIn(0f, 1f)
+                    val easedProgress = FastOutSlowInEasing.transform(rawProgress)
                     androidPath.reset()
-                    activeMorph.toPath(progress = easedProgress, path = androidPath)
+                    morphs[index].toPath(progress = easedProgress, path = androidPath)
                     androidPath.transform(matrix)
-                    drawPath(path = androidPath.asComposePath(), color = color)
+                    drawPath(path = composePath, color = color)
                 }
             }
     )

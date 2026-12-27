@@ -8,11 +8,19 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import androidx.wear.ongoing.OngoingActivity
+import androidx.wear.ongoing.Status
 import com.google.android.gms.wearable.Wearable
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -109,6 +117,23 @@ class AlertAlarmService : Service() {
             ACTION_STOP_FROM_PHONE -> {
                 handleStopFromPhone()
             }
+            ACTION_UPDATE_NOTIFICATION -> {
+                val eventJson = intent.getStringExtra(EXTRA_ALERT_JSON)
+                if (eventJson != null) {
+                    val event = AlertEvent.fromJson(eventJson)
+                    _activeAlert.value = event
+                    stateStore.setCurrentAlert(event)
+                    val prefs = stateStore.preferences.value
+                    val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                    nm.notify(
+                        NOTIFICATION_ID,
+                        buildAlarmNotification(this, event, prefs.bypassDnd, showStopAction = _isRinging.value)
+                    )
+                }
+            }
+            ACTION_CANCEL_ALL -> {
+                handleCancelAll()
+            }
         }
 
         return START_NOT_STICKY
@@ -121,6 +146,7 @@ class AlertAlarmService : Service() {
         vibrationStopJob?.cancel()
         stateStore.setTestingVibration(false)
         _activeAlert.value = event
+        stateStore.setCurrentAlert(event)
         _isRinging.value = true
 
         historyManager.addAlert(event)
@@ -136,11 +162,21 @@ class AlertAlarmService : Service() {
                 delay(durationSec * 1000L)
                 vibrator.stop()
                 _isRinging.value = false
+                val active = _activeAlert.value
+                if (active != null && active.isActive) {
+                    val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                    nm.notify(NOTIFICATION_ID, buildAlarmNotification(this@AlertAlarmService, active, prefs.bypassDnd, showStopAction = false))
+                    detachForegroundAndStop()
+                }
             }
         }
 
         createNotificationChannels()
-        startForegroundWithSpecialUse(buildAlarmNotification(event, prefs.bypassDnd))
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.cancel(ALL_CLEAR_NOTIFICATION_ID)
+        startForegroundWithSpecialUse(
+            buildAlarmNotification(this, event, prefs.bypassDnd, showStopAction = true)
+        )
         startOffBodyObservation()
 
         launchFullScreenActivity(eventJson = event.toJson(), isTestVibration = false)
@@ -152,6 +188,7 @@ class AlertAlarmService : Service() {
         vibrationStopJob?.cancel()
         stateStore.setTestingVibration(false)
         _activeAlert.value = event
+        stateStore.setCurrentAlert(event)
         _isRinging.value = false
 
         historyManager.addAlert(event)
@@ -164,7 +201,11 @@ class AlertAlarmService : Service() {
         )
 
         createNotificationChannels()
-        startForegroundWithSpecialUse(buildAllClearNotification(event, prefs.bypassDnd))
+        clearAlertStartTimestamp(this)
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        nm.cancel(NOTIFICATION_ID)
+        nm.notify(ALL_CLEAR_NOTIFICATION_ID, buildAllClearNotification(this, event, prefs.bypassDnd))
         startOffBodyObservation()
 
         launchFullScreenActivity(eventJson = event.toJson(), isTestVibration = false)
@@ -172,7 +213,7 @@ class AlertAlarmService : Service() {
         autoDismissJob?.cancel()
         autoDismissJob = serviceScope.launch {
             delay(15_000L)
-            dismissForegroundAndNotification()
+            releaseWakeLock()
             _closeFullScreenSignal.tryEmit(Unit)
             stopSelf()
         }
@@ -228,6 +269,13 @@ class AlertAlarmService : Service() {
         }
     }
 
+    private fun detachForegroundAndStop() {
+        releaseWakeLock()
+        stopOffBodyObservation()
+        stopForeground(STOP_FOREGROUND_DETACH)
+        stopSelf()
+    }
+
     private fun dismissForegroundAndNotification() {
         releaseWakeLock()
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -256,8 +304,18 @@ class AlertAlarmService : Service() {
         stateStore.setTestingVibration(false)
         vibrator.stop()
         stopOffBodyObservation()
-        dismissForegroundAndNotification()
         _closeFullScreenSignal.tryEmit(Unit)
+        val active = _activeAlert.value
+        val shouldKeepLiveUpdate = active != null && active.isActive && stateStore.preferences.value.watchShowAlerts
+        if (shouldKeepLiveUpdate) {
+            val prefs = stateStore.preferences.value
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.notify(NOTIFICATION_ID, buildAlarmNotification(this, active, prefs.bypassDnd, showStopAction = false))
+            releaseWakeLock()
+            stopForeground(STOP_FOREGROUND_DETACH)
+        } else {
+            dismissForegroundAndNotification()
+        }
 
         if (syncDismiss) {
             isSendingSyncToPhone = true
@@ -297,7 +355,32 @@ class AlertAlarmService : Service() {
         stateStore.setTestingVibration(false)
         vibrator.stop()
         stopOffBodyObservation()
+        _closeFullScreenSignal.tryEmit(Unit)
+        val active = _activeAlert.value
+        val shouldKeepLiveUpdate = active != null && active.isActive && stateStore.preferences.value.watchShowAlerts
+        if (shouldKeepLiveUpdate) {
+            val prefs = stateStore.preferences.value
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.notify(NOTIFICATION_ID, buildAlarmNotification(this, active, prefs.bypassDnd, showStopAction = false))
+            detachForegroundAndStop()
+        } else {
+            dismissForegroundAndNotification()
+            stopSelf()
+        }
+    }
+
+    private fun handleCancelAll() {
+        Log.i(TAG, "Cancelling watch vibration and all alert notifications")
+        autoDismissJob?.cancel()
+        vibrationStopJob?.cancel()
+        _isRinging.value = false
+        stateStore.setTestingVibration(false)
+        vibrator.stop()
+        stopOffBodyObservation()
+        clearAlertStartTimestamp(this)
         dismissForegroundAndNotification()
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.cancel(ALL_CLEAR_NOTIFICATION_ID)
         _closeFullScreenSignal.tryEmit(Unit)
         stopSelf()
     }
@@ -328,127 +411,7 @@ class AlertAlarmService : Service() {
     }
 
     private fun createNotificationChannels() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val localized = WearLocaleHelper.wrapContext(this)
-            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-
-            val alarmChannel = NotificationChannel(
-                CHANNEL_ID_ALARM,
-                localized.getString(R.string.wear_channel_alarm_name),
-                NotificationManager.IMPORTANCE_HIGH
-            ).apply {
-                description = localized.getString(R.string.wear_channel_alarm_desc)
-                setBypassDnd(true)
-                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
-                setSound(null, null)
-                enableVibration(true)
-            }
-
-            val normalChannel = NotificationChannel(
-                CHANNEL_ID_NORMAL,
-                localized.getString(R.string.wear_channel_normal_name),
-                NotificationManager.IMPORTANCE_HIGH
-            ).apply {
-                description = localized.getString(R.string.wear_channel_normal_desc)
-                setBypassDnd(false)
-                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
-                setSound(null, null)
-                enableVibration(true)
-            }
-
-            nm.createNotificationChannel(alarmChannel)
-            nm.createNotificationChannel(normalChannel)
-        }
-    }
-
-    private fun buildAlarmNotification(event: AlertEvent, bypassDnd: Boolean): Notification {
-        val localized = WearLocaleHelper.wrapContext(this)
-        val channelId = if (bypassDnd) CHANNEL_ID_ALARM else CHANNEL_ID_NORMAL
-
-        val fullScreenIntent = Intent(this, FullScreenAlertActivity::class.java).apply {
-            putExtra(EXTRA_ALERT_JSON, event.toJson())
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-        }
-        val pendingIntent = PendingIntent.getActivity(
-            this,
-            0,
-            fullScreenIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val dismissIntent = Intent(this, AlertAlarmService::class.java).apply {
-            action = ACTION_DISMISS_FROM_USER
-        }
-        val dismissPendingIntent = PendingIntent.getService(
-            this,
-            1,
-            dismissIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val levelTitle = wearThreatTitle(localized, event)
-        val reasons = event.displayReasons()
-        val contentSummary = if (reasons.isNotEmpty()) {
-            "${event.region} • ${reasons.joinToString(", ")}"
-        } else {
-            event.region
-        }
-
-        return NotificationCompat.Builder(this, channelId)
-            .setSmallIcon(android.R.drawable.ic_dialog_alert)
-            .setContentTitle(levelTitle)
-            .setContentText(contentSummary)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(contentSummary))
-            .setPriority(NotificationCompat.PRIORITY_MAX)
-            .setCategory(NotificationCompat.CATEGORY_ALARM)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setFullScreenIntent(pendingIntent, true)
-            .setOngoing(true)
-            .setDeleteIntent(dismissPendingIntent)
-            .addAction(
-                android.R.drawable.ic_menu_close_clear_cancel,
-                localized.getString(R.string.wear_action_close),
-                dismissPendingIntent
-            )
-            .build()
-    }
-
-    private fun buildAllClearNotification(event: AlertEvent, bypassDnd: Boolean): Notification {
-        val localized = WearLocaleHelper.wrapContext(this)
-        val channelId = if (bypassDnd) CHANNEL_ID_ALARM else CHANNEL_ID_NORMAL
-
-        val fullScreenIntent = Intent(this, FullScreenAlertActivity::class.java).apply {
-            putExtra(EXTRA_ALERT_JSON, event.toJson())
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-        }
-        val pendingIntent = PendingIntent.getActivity(
-            this,
-            2,
-            fullScreenIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val dismissIntent = Intent(this, AlertAlarmService::class.java).apply {
-            action = ACTION_DISMISS_FROM_USER
-        }
-        val dismissPendingIntent = PendingIntent.getService(
-            this,
-            3,
-            dismissIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        return NotificationCompat.Builder(this, channelId)
-            .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setContentTitle(localized.getString(R.string.wear_all_clear_title))
-            .setContentText(event.region)
-            .setPriority(NotificationCompat.PRIORITY_MAX)
-            .setCategory(NotificationCompat.CATEGORY_ALARM)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setFullScreenIntent(pendingIntent, true)
-            .setAutoCancel(true)
-            .setDeleteIntent(dismissPendingIntent)
-            .build()
+        ensureNotificationChannels(this)
     }
 
     private fun buildTestVibrationNotification(): Notification {
@@ -500,10 +463,19 @@ class AlertAlarmService : Service() {
                 vibrationStopJob?.cancel()
                 _isRinging.value = false
                 vibrator.stop()
-                dismissForegroundAndNotification()
                 _closeFullScreenSignal.tryEmit(Unit)
                 stopOffBodyObservation()
-                stopSelf()
+                val active = _activeAlert.value
+                val shouldKeepLiveUpdate = active != null && active.isActive && stateStore.preferences.value.watchShowAlerts
+                if (shouldKeepLiveUpdate) {
+                    val prefs = stateStore.preferences.value
+                    val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                    nm.notify(NOTIFICATION_ID, buildAlarmNotification(this, active, prefs.bypassDnd, showStopAction = false))
+                    detachForegroundAndStop()
+                } else {
+                    dismissForegroundAndNotification()
+                    stopSelf()
+                }
             }
         }
     }
@@ -521,7 +493,17 @@ class AlertAlarmService : Service() {
         stateStore.setTestingVibration(false)
         vibrator.stop()
         stopOffBodyObservation()
-        dismissForegroundAndNotification()
+        val active = _activeAlert.value
+        val shouldKeepLiveUpdate = active != null && active.isActive && stateStore.preferences.value.watchShowAlerts
+        if (shouldKeepLiveUpdate) {
+            val prefs = stateStore.preferences.value
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.notify(NOTIFICATION_ID, buildAlarmNotification(this, active, prefs.bypassDnd, showStopAction = false))
+            releaseWakeLock()
+            stopForeground(STOP_FOREGROUND_DETACH)
+        } else {
+            dismissForegroundAndNotification()
+        }
         if (!isSendingSyncToPhone) {
             stopSelf()
         }
@@ -542,6 +524,9 @@ class AlertAlarmService : Service() {
         const val CHANNEL_ID_ALARM = "air_alert_alarm_channel_v2"
         const val CHANNEL_ID_NORMAL = "air_alert_normal_channel_v2"
         const val NOTIFICATION_ID = 1001
+        const val ALL_CLEAR_NOTIFICATION_ID = 1004
+        private const val NOTIF_PREFS_NAME = "wear_alert_notif_prefs"
+        private const val KEY_ACTIVE_ALERT_STARTED_AT_MS = "active_alert_started_at_ms"
 
         const val ACTION_START_ALERT = "ua.alert.wear.START_ALERT"
         const val ACTION_ALL_CLEAR = "ua.alert.wear.ALL_CLEAR"
@@ -549,6 +534,8 @@ class AlertAlarmService : Service() {
         const val ACTION_STOP_TEST_VIBRATION = "ua.alert.wear.STOP_TEST_VIBRATION"
         const val ACTION_DISMISS_FROM_USER = "ua.alert.wear.DISMISS_USER"
         const val ACTION_STOP_FROM_PHONE = "ua.alert.wear.STOP_PHONE"
+        const val ACTION_UPDATE_NOTIFICATION = "ua.alert.wear.UPDATE_NOTIFICATION"
+        const val ACTION_CANCEL_ALL = "ua.alert.wear.CANCEL_ALL"
 
         const val EXTRA_ALERT_JSON = "extra_alert_json"
         const val EXTRA_TEST_VIBRATION = "extra_test_vibration"
@@ -567,27 +554,110 @@ class AlertAlarmService : Service() {
         private val _closeFullScreenSignal = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
         val closeFullScreenSignal: SharedFlow<Unit> = _closeFullScreenSignal.asSharedFlow()
 
+        fun initPersistedState(context: Context) {
+            if (_activeAlert.value != null) return
+            val stored = WearStateStore.getInstance(context.applicationContext).currentAlert.value
+            if (stored != null && _activeAlert.value == null) {
+                _activeAlert.value = stored
+            }
+        }
+
+        fun updatePassiveStatus(context: Context, event: AlertEvent) {
+            if (event.threatType == ThreatType.INFO) return
+            _activeAlert.value = event
+            WearStateStore.getInstance(context.applicationContext).setCurrentAlert(event)
+        }
+
         fun updatePassiveStatus(event: AlertEvent) {
             if (event.threatType == ThreatType.INFO) return
             _activeAlert.value = event
+        }
+
+        fun clearPassiveStatus(context: Context) {
+            _activeAlert.value = null
+            WearStateStore.getInstance(context.applicationContext).setCurrentAlert(null)
         }
 
         fun clearPassiveStatus() {
             _activeAlert.value = null
         }
 
+        fun syncLiveUpdateNotification(context: Context, event: AlertEvent) {
+            val appContext = context.applicationContext
+            if (!event.isActive) {
+                cancelAlertNotifications(appContext)
+                return
+            }
+            if (instance != null) {
+                val intent = Intent(appContext, AlertAlarmService::class.java).apply {
+                    action = ACTION_UPDATE_NOTIFICATION
+                    putExtra(EXTRA_ALERT_JSON, event.toJson())
+                }
+                try {
+                    appContext.startService(intent)
+                    return
+                } catch (e: Exception) {
+                    Log.w(TAG, "Could not update running AlertAlarmService: ${e.message}")
+                }
+            }
+            val prefs = WearStateStore.getInstance(appContext).preferences.value
+            ensureNotificationChannels(appContext)
+            val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.cancel(ALL_CLEAR_NOTIFICATION_ID)
+            nm.notify(
+                NOTIFICATION_ID,
+                buildAlarmNotification(appContext, event, prefs.bypassDnd, showStopAction = _isRinging.value)
+            )
+        }
+
+        fun cancelAlertNotifications(context: Context) {
+            val appContext = context.applicationContext
+            val shouldCloseUi = _isRinging.value || instance != null || FullScreenAlertActivity.isActive
+            _isRinging.value = false
+            clearAlertStartTimestamp(appContext)
+            WearStateStore.getInstance(appContext).setTestingVibration(false)
+            AlertVibrator(appContext).stop()
+            val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.cancel(NOTIFICATION_ID)
+            nm.cancel(ALL_CLEAR_NOTIFICATION_ID)
+            if (shouldCloseUi) {
+                _closeFullScreenSignal.tryEmit(Unit)
+            }
+            if (instance != null) {
+                val intent = Intent(appContext, AlertAlarmService::class.java).apply {
+                    action = ACTION_CANCEL_ALL
+                }
+                try {
+                    appContext.startService(intent)
+                } catch (e: Exception) {
+                    Log.w(TAG, "Could not deliver ACTION_CANCEL_ALL to service: ${e.message}")
+                }
+            }
+        }
+
         fun stopRingingFromWatch(context: Context) {
             val appContext = context.applicationContext
             _isRinging.value = false
             AlertVibrator(appContext).stop()
-            val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            nm.cancel(NOTIFICATION_ID)
             _closeFullScreenSignal.tryEmit(Unit)
             if (instance != null) {
                 val intent = Intent(appContext, AlertAlarmService::class.java).apply {
                     action = ACTION_DISMISS_FROM_USER
                 }
                 appContext.startService(intent)
+                return
+            }
+            val active = _activeAlert.value
+            val store = WearStateStore.getInstance(appContext)
+            val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (active != null && active.isActive && store.preferences.value.watchShowAlerts) {
+                ensureNotificationChannels(appContext)
+                nm.notify(
+                    NOTIFICATION_ID,
+                    buildAlarmNotification(appContext, active, store.preferences.value.bypassDnd, showStopAction = false)
+                )
+            } else {
+                nm.cancel(NOTIFICATION_ID)
             }
         }
 
@@ -629,8 +699,6 @@ class AlertAlarmService : Service() {
             _isRinging.value = false
             WearStateStore.getInstance(appContext).setTestingVibration(false)
             AlertVibrator(appContext).stop()
-            val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            nm.cancel(NOTIFICATION_ID)
             if (shouldCloseUi) {
                 _closeFullScreenSignal.tryEmit(Unit)
             }
@@ -640,10 +708,240 @@ class AlertAlarmService : Service() {
                 }
                 try {
                     appContext.startService(intent)
+                    return
                 } catch (e: Exception) {
                     Log.w(TAG, "Could not deliver ACTION_STOP_FROM_PHONE to service: ${e.message}")
                 }
             }
+            val active = _activeAlert.value
+            val store = WearStateStore.getInstance(appContext)
+            val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (active != null && active.isActive && store.preferences.value.watchShowAlerts) {
+                ensureNotificationChannels(appContext)
+                nm.notify(
+                    NOTIFICATION_ID,
+                    buildAlarmNotification(appContext, active, store.preferences.value.bypassDnd, showStopAction = false)
+                )
+            } else {
+                nm.cancel(NOTIFICATION_ID)
+            }
+        }
+
+        fun ensureNotificationChannels(context: Context) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val localized = WearLocaleHelper.wrapContext(context)
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+
+                val alarmChannel = NotificationChannel(
+                    CHANNEL_ID_ALARM,
+                    localized.getString(R.string.wear_channel_alarm_name),
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = localized.getString(R.string.wear_channel_alarm_desc)
+                    setBypassDnd(true)
+                    lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                    setSound(null, null)
+                    enableVibration(true)
+                }
+
+                val normalChannel = NotificationChannel(
+                    CHANNEL_ID_NORMAL,
+                    localized.getString(R.string.wear_channel_normal_name),
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = localized.getString(R.string.wear_channel_normal_desc)
+                    setBypassDnd(false)
+                    lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                    setSound(null, null)
+                    enableVibration(true)
+                }
+
+                nm.createNotificationChannel(alarmChannel)
+                nm.createNotificationChannel(normalChannel)
+            }
+        }
+
+        private fun notificationSmallIconFor(dangerLevel: DangerLevel): Int = when (dangerLevel) {
+            DangerLevel.RED -> R.drawable.ic_notif_rocket_launch
+            DangerLevel.YELLOW -> R.drawable.ic_notif_drone
+            DangerLevel.GREEN -> R.drawable.ic_notif_shield
+        }
+
+        private fun notificationAccentColorFor(dangerLevel: DangerLevel): Int = when (dangerLevel) {
+            DangerLevel.RED -> 0xFFB3261E.toInt()
+            DangerLevel.YELLOW -> 0xFF795A0C.toInt()
+            DangerLevel.GREEN -> 0xFF376A3E.toInt()
+        }
+
+        private fun resolveAlertStartTimestampMs(context: Context, event: AlertEvent): Long {
+            val prefs = context.applicationContext.getSharedPreferences(NOTIF_PREFS_NAME, Context.MODE_PRIVATE)
+            val earliest = event.earliestActiveCreatedAtMs()
+            if (earliest != null && earliest > 0L) {
+                prefs.edit().putLong(KEY_ACTIVE_ALERT_STARTED_AT_MS, earliest).apply()
+                return earliest
+            }
+            val persisted = prefs.getLong(KEY_ACTIVE_ALERT_STARTED_AT_MS, 0L)
+            if (persisted > 0L) {
+                return persisted
+            }
+            val fallback = if (event.timestamp > 0L) event.timestamp else System.currentTimeMillis()
+            prefs.edit().putLong(KEY_ACTIVE_ALERT_STARTED_AT_MS, fallback).apply()
+            return fallback
+        }
+
+        private fun clearAlertStartTimestamp(context: Context) {
+            context.applicationContext
+                .getSharedPreferences(NOTIF_PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .remove(KEY_ACTIVE_ALERT_STARTED_AT_MS)
+                .apply()
+        }
+
+        private fun createAlertLargeIcon(context: Context, dangerLevel: DangerLevel): Bitmap {
+            val sizePx = (48f * context.resources.displayMetrics.density).toInt().coerceAtLeast(96)
+            val bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bitmap)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = notificationAccentColorFor(dangerLevel)
+                style = Paint.Style.FILL
+            }
+            val radius = sizePx / 2f
+            canvas.drawCircle(radius, radius, radius, paint)
+
+            val drawable = ContextCompat.getDrawable(context, notificationSmallIconFor(dangerLevel))?.mutate()
+            if (drawable != null) {
+                drawable.setTint(Color.WHITE)
+                val inset = (sizePx * 0.22f).toInt()
+                drawable.setBounds(inset, inset, sizePx - inset, sizePx - inset)
+                drawable.draw(canvas)
+            }
+            return bitmap
+        }
+
+        private fun buildAlarmNotification(
+            context: Context,
+            event: AlertEvent,
+            bypassDnd: Boolean,
+            showStopAction: Boolean
+        ): Notification {
+            val localized = WearLocaleHelper.wrapContext(context)
+            val channelId = if (bypassDnd) CHANNEL_ID_ALARM else CHANNEL_ID_NORMAL
+
+            val openIntent = Intent(context, FullScreenAlertActivity::class.java).apply {
+                putExtra(EXTRA_ALERT_JSON, event.toJson())
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            }
+            val pendingIntent = PendingIntent.getActivity(
+                context,
+                0,
+                openIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            val levelTitle = wearThreatTitle(localized, event)
+            val reasons = event.displayReasons()
+            val contentSummary = if (reasons.isNotEmpty()) {
+                "${event.region} • ${reasons.joinToString(", ")}"
+            } else {
+                event.region
+            }
+
+            val startTimestampMs = resolveAlertStartTimestampMs(context, event)
+            val elapsedStartMs = SystemClock.elapsedRealtime() -
+                (System.currentTimeMillis() - startTimestampMs).coerceAtLeast(0L)
+
+            val builder = NotificationCompat.Builder(context, channelId)
+                .setSmallIcon(notificationSmallIconFor(event.dangerLevel))
+                .setLargeIcon(createAlertLargeIcon(context, event.dangerLevel))
+                .setColor(notificationAccentColorFor(event.dangerLevel))
+                .setContentTitle(levelTitle)
+                .setContentText(contentSummary)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(contentSummary))
+                .setPriority(NotificationCompat.PRIORITY_MAX)
+                .setCategory(NotificationCompat.CATEGORY_ALARM)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setContentIntent(pendingIntent)
+                .setOngoing(true)
+                .setAutoCancel(false)
+                .setOnlyAlertOnce(true)
+                .setShowWhen(true)
+                .setWhen(startTimestampMs)
+                .setUsesChronometer(true)
+
+            if (Build.VERSION.SDK_INT >= 36) {
+                builder.extras.putBoolean("android.requestPromotedOngoing", true)
+            }
+
+            if (showStopAction) {
+                builder.setFullScreenIntent(pendingIntent, true)
+                val dismissIntent = Intent(context, AlertAlarmService::class.java).apply {
+                    action = ACTION_DISMISS_FROM_USER
+                }
+                val dismissPendingIntent = PendingIntent.getService(
+                    context,
+                    1,
+                    dismissIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                builder.addAction(
+                    0,
+                    localized.getString(R.string.wear_action_stop),
+                    dismissPendingIntent
+                )
+            }
+
+            try {
+                val ongoingStatus = Status.Builder()
+                    .addTemplate("#time#")
+                    .addPart("time", Status.StopwatchPart(elapsedStartMs))
+                    .build()
+                OngoingActivity.Builder(context, NOTIFICATION_ID, builder)
+                    .setStaticIcon(notificationSmallIconFor(event.dangerLevel))
+                    .setTouchIntent(pendingIntent)
+                    .setStatus(ongoingStatus)
+                    .build()
+                    .apply(context)
+            } catch (e: Exception) {
+                Log.w(TAG, "Could not attach OngoingActivity metadata: ${e.message}")
+            }
+
+            val notification = builder.build()
+            notification.flags = notification.flags or Notification.FLAG_NO_CLEAR or Notification.FLAG_ONGOING_EVENT
+            return notification
+        }
+
+        private fun buildAllClearNotification(
+            context: Context,
+            event: AlertEvent,
+            bypassDnd: Boolean
+        ): Notification {
+            val localized = WearLocaleHelper.wrapContext(context)
+            val channelId = if (bypassDnd) CHANNEL_ID_ALARM else CHANNEL_ID_NORMAL
+
+            val fullScreenIntent = Intent(context, FullScreenAlertActivity::class.java).apply {
+                putExtra(EXTRA_ALERT_JSON, event.toJson())
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            }
+            val pendingIntent = PendingIntent.getActivity(
+                context,
+                2,
+                fullScreenIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            return NotificationCompat.Builder(context, channelId)
+                .setSmallIcon(R.drawable.ic_notif_shield)
+                .setLargeIcon(createAlertLargeIcon(context, DangerLevel.GREEN))
+                .setColor(notificationAccentColorFor(DangerLevel.GREEN))
+                .setContentTitle(localized.getString(R.string.wear_all_clear_title))
+                .setContentText(event.region)
+                .setPriority(NotificationCompat.PRIORITY_MAX)
+                .setCategory(NotificationCompat.CATEGORY_ALARM)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setFullScreenIntent(pendingIntent, true)
+                .setOngoing(false)
+                .setAutoCancel(true)
+                .build()
         }
     }
 }

@@ -30,7 +30,6 @@
     <string name="server_url_label">URL сервера</string>
     <string name="server_url_placeholder">https://air-alert.duckdns.org</string>
     <string name="server_verifying">Перевірка сервера…</string>
-    <string name="server_verified_format">Підтверджено (%1$d мс, %2$d регіонів)</string>
     <string name="server_verify_failed">Перевірку сервера не пройдено</string>
     <string name="server_saved_feedback">Сервер підтверджено та збережено</string>
     <string name="error_enter_server_url">Введіть URL сервера тривог</string>

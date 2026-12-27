@@ -26,6 +26,7 @@ class WearAlertListenerService : WearableListenerService() {
     override fun onMessageReceived(messageEvent: MessageEvent) {
         super.onMessageReceived(messageEvent)
         Log.d(TAG, "onMessageReceived: path=${messageEvent.path}")
+        AlertAlarmService.initPersistedState(applicationContext)
         val store = WearStateStore.getInstance(applicationContext)
 
         when (messageEvent.path) {
@@ -51,8 +52,8 @@ class WearAlertListenerService : WearableListenerService() {
                 store.setSelectedRegion(synced)
                 if (synced.isEmpty) {
                     Log.i(TAG, "Synced region cleared on phone; stopping alarm & clearing watch alert state.")
-                    AlertAlarmService.stopFromPhone(applicationContext)
-                    AlertAlarmService.clearPassiveStatus()
+                    AlertAlarmService.cancelAlertNotifications(applicationContext)
+                    AlertAlarmService.clearPassiveStatus(applicationContext)
                 }
             }
 
@@ -100,6 +101,7 @@ class WearAlertListenerService : WearableListenerService() {
 
     override fun onDataChanged(dataEvents: DataEventBuffer) {
         super.onDataChanged(dataEvents)
+        AlertAlarmService.initPersistedState(applicationContext)
         val store = WearStateStore.getInstance(applicationContext)
 
         for (dataEvent in dataEvents) {
@@ -155,7 +157,7 @@ class WearAlertListenerService : WearableListenerService() {
             val store = WearStateStore.getInstance(applicationContext)
             if (!store.preferences.value.watchShowAlerts) {
                 Log.i(TAG, "watchShowAlerts disabled; updating passive status only")
-                AlertAlarmService.updatePassiveStatus(event)
+                AlertAlarmService.updatePassiveStatus(applicationContext, event)
                 return
             }
 
@@ -164,7 +166,8 @@ class WearAlertListenerService : WearableListenerService() {
             }
             if (!isOnWrist) {
                 Log.i(TAG, "Watch is off-wrist; suppressing alert notification & vibration for ${event.title}")
-                AlertAlarmService.updatePassiveStatus(event)
+                AlertAlarmService.updatePassiveStatus(applicationContext, event)
+                AlertAlarmService.syncLiveUpdateNotification(applicationContext, event)
                 AlertHistoryManager.getInstance(applicationContext).addAlert(event)
                 return
             }
@@ -198,8 +201,13 @@ class WearAlertListenerService : WearableListenerService() {
                 return
             }
             markEventHandled(event.id)
-            WearStateStore.getInstance(applicationContext).setPhoneConfigured(true)
-            AlertAlarmService.updatePassiveStatus(event)
+            AlertAlarmService.initPersistedState(applicationContext)
+            val store = WearStateStore.getInstance(applicationContext)
+            store.setPhoneConfigured(true)
+            AlertAlarmService.updatePassiveStatus(applicationContext, event)
+            if (!event.isActive || store.preferences.value.watchShowAlerts) {
+                AlertAlarmService.syncLiveUpdateNotification(applicationContext, event)
+            }
         } catch (e: Exception) {
             Log.e(TAG, "Failed to parse passive alert status: $jsonStr", e)
         }

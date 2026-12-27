@@ -2,6 +2,8 @@ package ua.alert.shared
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.time.Instant
+import java.time.OffsetDateTime
 import java.util.UUID
 
 data class AlertEvent(
@@ -35,6 +37,29 @@ data class AlertEvent(
         }
         val fallback = eventReason.trim()
         return if (fallback.isNotEmpty()) listOf(fallback) else emptyList()
+    }
+
+    /**
+     * Earliest parseable ISO-8601 `createdAt` across active alert levels, or null if unavailable.
+     */
+    fun earliestActiveCreatedAtMs(): Long? {
+        if (!isActive || activeAlertLevels.isEmpty()) return null
+        return activeAlertLevels.mapNotNull { item ->
+            val raw = item.createdAt.trim()
+            if (raw.isEmpty()) {
+                null
+            } else {
+                try {
+                    Instant.parse(raw).toEpochMilli()
+                } catch (_: Exception) {
+                    try {
+                        OffsetDateTime.parse(raw).toInstant().toEpochMilli()
+                    } catch (_: Exception) {
+                        null
+                    }
+                }
+            }
+        }.minOrNull()
     }
 
     fun hasSnapshotDifference(other: AlertEvent?): Boolean {

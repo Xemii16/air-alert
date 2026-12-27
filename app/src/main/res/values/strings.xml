@@ -30,7 +30,6 @@
     <string name="server_url_label">Server URL</string>
     <string name="server_url_placeholder">https://air-alert.duckdns.org</string>
     <string name="server_verifying">Verifying server…</string>
-    <string name="server_verified_format">Verified (%1$d ms, %2$d regions)</string>
     <string name="server_verify_failed">Server verification failed</string>
     <string name="server_saved_feedback">Server verified and saved</string>
     <string name="error_enter_server_url">Enter the alert server URL</string>

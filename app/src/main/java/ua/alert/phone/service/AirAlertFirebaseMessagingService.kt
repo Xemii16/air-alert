@@ -159,11 +159,26 @@ class AirAlertFirebaseMessagingService : FirebaseMessagingService() {
             val wearSender = PhoneWearMessageSender(appContext)
 
             if (watchAction == WatchAction.NONE) {
-                return true
+                val allowedForLiveUpdate = !aggregatedEvent.isActive || when (aggregatedEvent.dangerLevel) {
+                    DangerLevel.RED -> prefs.notifyRocketThreat
+                    DangerLevel.YELLOW -> prefs.notifyDroneThreat
+                    DangerLevel.GREEN -> true
+                }
+                if (allowedForLiveUpdate) {
+                    PhoneAlertAlarmService.syncLiveUpdateNotification(appContext, aggregatedEvent)
+                }
+                return wearSender.syncAlertStatus(aggregatedEvent)
             }
 
             if (watchAction == WatchAction.SYNC_PASSIVE) {
-                PhoneAlertAlarmService.updateActiveNotificationIfRunning(appContext, aggregatedEvent)
+                val allowedForLiveUpdate = !aggregatedEvent.isActive || when (aggregatedEvent.dangerLevel) {
+                    DangerLevel.RED -> prefs.notifyRocketThreat
+                    DangerLevel.YELLOW -> prefs.notifyDroneThreat
+                    DangerLevel.GREEN -> true
+                }
+                if (allowedForLiveUpdate) {
+                    PhoneAlertAlarmService.syncLiveUpdateNotification(appContext, aggregatedEvent)
+                }
                 return wearSender.syncAlertStatus(aggregatedEvent)
             }
 

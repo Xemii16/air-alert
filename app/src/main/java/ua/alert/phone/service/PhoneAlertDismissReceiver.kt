@@ -14,9 +14,21 @@ import ua.alert.phone.data.AppPreferencesRepository
 class PhoneAlertDismissReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent?) {
-        if (intent?.action != ACTION_DISMISS_ALERT) return
-
+        val action = intent?.action ?: return
         val appContext = context.applicationContext
+
+        if (action == ACTION_REPOST_ACTIVE_ALERT) {
+            AirAlertFirebaseMessagingService.initPersistedState(appContext)
+            val active = AirAlertFirebaseMessagingService.currentAlertState.value
+            if (active != null && active.isActive) {
+                Log.i(TAG, "Active alert notification was swiped away; reposting Live Update")
+                PhoneAlertAlarmService.syncLiveUpdateNotification(appContext, active)
+            }
+            return
+        }
+
+        if (action != ACTION_DISMISS_ALERT) return
+
         Log.i(TAG, "Phone alert notification dismissed; stopping phone vibration")
         PhoneAlertAlarmService.stopFromPhoneDismiss(appContext)
 
@@ -40,5 +52,6 @@ class PhoneAlertDismissReceiver : BroadcastReceiver() {
     companion object {
         private const val TAG = "PhoneAlertDismissRx"
         const val ACTION_DISMISS_ALERT = "ua.alert.phone.ACTION_DISMISS_ALERT"
+        const val ACTION_REPOST_ACTIVE_ALERT = "ua.alert.phone.ACTION_REPOST_ACTIVE_ALERT"
     }
 }

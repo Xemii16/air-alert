@@ -6,6 +6,7 @@ import java.util.Locale
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import ua.alert.shared.AlertEvent
 import ua.alert.shared.AlertPreferences
 import ua.alert.shared.AppLanguage
 import ua.alert.shared.SelectedRegionConfig
@@ -31,6 +32,9 @@ class WearStateStore private constructor(context: Context) {
 
     private val _serverStatus = MutableStateFlow(loadServerStatus())
     val serverStatus: StateFlow<WearServerStatus> = _serverStatus.asStateFlow()
+
+    private val _currentAlert = MutableStateFlow(loadCurrentAlert())
+    val currentAlert: StateFlow<AlertEvent?> = _currentAlert.asStateFlow()
 
     private val _isTestingVibration = MutableStateFlow(false)
     val isTestingVibration: StateFlow<Boolean> = _isTestingVibration.asStateFlow()
@@ -68,6 +72,15 @@ class WearStateStore private constructor(context: Context) {
     private fun loadServerStatus(): WearServerStatus {
         val raw = prefs.getString(KEY_SERVER_STATUS, null)
         return WearServerStatus.fromJson(raw)
+    }
+
+    private fun loadCurrentAlert(): AlertEvent? {
+        val raw = prefs.getString(KEY_CURRENT_ALERT, null) ?: return null
+        return try {
+            AlertEvent.fromJson(raw)
+        } catch (_: Exception) {
+            null
+        }
     }
 
     fun setPhoneConfigured(configured: Boolean) {
@@ -108,6 +121,15 @@ class WearStateStore private constructor(context: Context) {
         _serverStatus.value = status
     }
 
+    fun setCurrentAlert(event: AlertEvent?) {
+        if (event == null) {
+            prefs.edit().remove(KEY_CURRENT_ALERT).apply()
+        } else {
+            prefs.edit().putString(KEY_CURRENT_ALERT, event.toJson()).apply()
+        }
+        _currentAlert.value = event
+    }
+
     fun setTestingVibration(testing: Boolean) {
         _isTestingVibration.value = testing
     }
@@ -119,6 +141,7 @@ class WearStateStore private constructor(context: Context) {
         const val KEY_SYNCED_PREFERENCES = "synced_preferences_json"
         const val KEY_SYNCED_LANGUAGE = "synced_language_code"
         const val KEY_SERVER_STATUS = "synced_server_status_json"
+        const val KEY_CURRENT_ALERT = "current_alert_event_json"
 
         @Volatile
         private var INSTANCE: WearStateStore? = null

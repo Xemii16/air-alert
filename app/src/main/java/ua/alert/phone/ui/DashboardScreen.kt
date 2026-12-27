@@ -180,8 +180,7 @@ fun DashboardScreen() {
     var showRegionSheet by remember { mutableStateOf(false) }
     var isRefreshingStatus by remember { mutableStateOf(false) }
     var isVerifyingSettingsUrl by remember { mutableStateOf(false) }
-    var settingsVerifyMessage by remember { mutableStateOf<String?>(null) }
-    var settingsVerifySuccess by remember { mutableStateOf<Boolean?>(null) }
+    var settingsVerifyError by remember { mutableStateOf<String?>(null) }
     var lastStatusSyncMs by remember { mutableStateOf<Long?>(null) }
     var connectedWatchName by remember { mutableStateOf<String?>(null) }
     var isPhoneTestingVibration by remember { mutableStateOf(false) }
@@ -252,6 +251,7 @@ fun DashboardScreen() {
         backendClient.fetchRegionsFromBackend(forceRefresh = false)
         wearSender.syncSelectedRegion(selectedRegion)
         wearSender.syncPreferences(preferences)
+        currentAlert?.let { wearSender.syncAlertStatus(it) }
         refreshWatchNode()
         if (!selectedRegion.isEmpty) {
             refreshRegionStatus(forceDialog = false, showRefreshAnimation = true)
@@ -415,8 +415,7 @@ fun DashboardScreen() {
                     },
                     onUpdatePreferences = ::updatePreferences,
                     onNavigate = { route ->
-                        settingsVerifyMessage = null
-                        settingsVerifySuccess = null
+                        settingsVerifyError = null
                         settingsRouteName = route.name
                         if (route == SettingsRoute.WATCH) {
                             scope.launch { refreshWatchNode() }
@@ -459,33 +458,27 @@ fun DashboardScreen() {
                     modifier = settingsModifier,
                     savedUrl = backendUrl,
                     isVerifying = isVerifyingSettingsUrl,
-                    verifyMessage = settingsVerifyMessage,
-                    verifySuccess = settingsVerifySuccess,
+                    verifyError = settingsVerifyError,
                     onSaveAndVerify = { newUrl ->
                         scope.launch {
                             isVerifyingSettingsUrl = true
-                            settingsVerifyMessage = null
+                            settingsVerifyError = null
                             val res = backendClient.verifyAndSaveServer(newUrl)
                             isVerifyingSettingsUrl = false
                             res.fold(
-                                onSuccess = { info ->
-                                    settingsVerifySuccess = true
-                                    settingsVerifyMessage = context.getString(
-                                        R.string.server_verified_format,
-                                        info.latencyMs,
-                                        info.regionsCount
-                                    )
+                                onSuccess = {
+                                    settingsVerifyError = null
+                                    settingsRouteName = SettingsRoute.HUB.name
+                                    showFeedback(context.getString(R.string.server_saved_feedback))
                                     refreshWatchNode()
                                     if (!selectedRegion.isEmpty) {
                                         refreshRegionStatus(forceDialog = false)
                                     }
-                                    showFeedback(context.getString(R.string.server_saved_feedback))
                                 },
                                 onFailure = { err ->
-                                    settingsVerifySuccess = false
                                     val msg = err.localizedMessage
                                         ?: context.getString(R.string.server_verify_failed)
-                                    settingsVerifyMessage = msg
+                                    settingsVerifyError = msg
                                     showFeedback(msg)
                                 }
                             )
@@ -604,13 +597,8 @@ fun DashboardScreen() {
             onRegionSelected = { newConfig ->
                 showRegionSheet = false
                 scope.launch {
-                    val startedAtMs = SystemClock.elapsedRealtime()
                     isRefreshingStatus = true
                     backendClient.updateSelectedRegion(newConfig)
-                    val remaining = MIN_REFRESH_ANIMATION_MS - (SystemClock.elapsedRealtime() - startedAtMs)
-                    if (remaining > 0L) {
-                        delay(remaining)
-                    }
                     isRefreshingStatus = false
                     lastStatusSyncMs = System.currentTimeMillis()
                     showFeedback(

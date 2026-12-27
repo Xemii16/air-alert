@@ -1,11 +1,16 @@
 package ua.alert.wear.ui
 
+import android.Manifest
 import android.app.Activity
 import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -30,6 +35,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -39,7 +45,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
@@ -56,17 +62,23 @@ import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.ScreenScaffold
 import androidx.wear.compose.material3.Text
 import androidx.wear.compose.material3.TimeText
+import com.google.android.gms.wearable.DataMapItem
 import com.google.android.gms.wearable.Wearable
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
 import ua.alert.shared.AlertEvent
+import ua.alert.shared.AlertPreferences
+import ua.alert.shared.AlertTransitionPolicy
 import ua.alert.shared.AppLanguage
 import ua.alert.shared.DangerLevel
 import ua.alert.shared.ProtocolConstants
+import ua.alert.shared.ThreatType
 import ua.alert.shared.WearServerStatus
 import ua.alert.wear.R
 import ua.alert.wear.data.WearStateStore
@@ -94,6 +106,17 @@ class SettingsActivity : ComponentActivity() {
 
     private var initialLanguage: AppLanguage = AppLanguage.UK
 
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            val active = AlertAlarmService.activeAlert.value
+            if (active != null && active.isActive && WearStateStore.getInstance(applicationContext).preferences.value.watchShowAlerts) {
+                AlertAlarmService.syncLiveUpdateNotification(applicationContext, active)
+            }
+        }
+    }
+
     override fun attachBaseContext(newBase: Context) {
         initialLanguage = WearLocaleHelper.readSavedLanguage(newBase)
         super.attachBaseContext(WearLocaleHelper.wrapContext(newBase, initialLanguage))
@@ -101,6 +124,12 @@ class SettingsActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        AlertAlarmService.initPersistedState(applicationContext)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
         setContent {
             val stateStore = remember { WearStateStore.getInstance(applicationContext) }
             val currentLang by stateStore.language.collectAsState()
@@ -155,8 +184,46 @@ fun WearAlertStatusScreen(stateStore: WearStateStore) {
     }
 
     LaunchedEffect(Unit) {
-        AlertAlarmService.closeFullScreenSignal.collect {
-            (context as? Activity)?.takeIf { !it.isFinishing }?.finishAndRemoveTask()
+        withContext(Dispatchers.IO) {
+            try {
+                val dataItems = Wearable.getDataClient(context).dataItems.await()
+                try {
+                    for (item in dataItems) {
+                        val path = item.uri.path ?: continue
+                        val dataMap = DataMapItem.fromDataItem(item).dataMap
+                        when (path) {
+                            ProtocolConstants.PATH_DATA_STATE -> {
+                                dataMap.getString("preferences_json")?.let {
+                                    stateStore.setPreferences(AlertPreferences.fromJson(it))
+                                }
+                                dataMap.getString("language_code")?.let {
+                                    stateStore.setLanguage(AppLanguage.fromCode(it))
+                                }
+                                dataMap.getString("server_status_json")?.let {
+                                    stateStore.setServerStatus(WearServerStatus.fromJson(it))
+                                }
+                            }
+                            ProtocolConstants.PATH_DATA_ALERT -> {
+                                val jsonStr = dataMap.getString("alert_json") ?: continue
+                                val event = AlertEvent.fromJson(jsonStr)
+                                if (AlertTransitionPolicy.isIgnoredAlarmType(event.alarmType) ||
+                                    event.threatType == ThreatType.INFO
+                                ) {
+                                    continue
+                                }
+                                stateStore.setPhoneConfigured(true)
+                                AlertAlarmService.updatePassiveStatus(context, event)
+                                if (!event.isActive || stateStore.preferences.value.watchShowAlerts) {
+                                    AlertAlarmService.syncLiveUpdateNotification(context, event)
+                                }
+                            }
+                        }
+                    }
+                } finally {
+                    dataItems.release()
+                }
+            } catch (_: Exception) {
+            }
         }
     }
 
@@ -552,17 +619,17 @@ private fun WearRadialShell(
     isRefreshing: Boolean = false,
     content: @Composable (topPad: Dp, bottomPad: Dp) -> Unit
 ) {
-    val animatedGlow by animateColorAsState(
+    val animatedGlowState = animateColorAsState(
         targetValue = centerGlow,
         animationSpec = tween(durationMillis = 800, easing = FastOutSlowInEasing),
         label = "wear_bg_glow"
     )
     val transition = rememberInfiniteTransition(label = "wear_bg_blur")
-    val pulse by transition.animateFloat(
+    val pulseState = transition.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = if (isRefreshing) 1400 else 2400, easing = FastOutSlowInEasing),
+            animation = tween(durationMillis = 2000, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
         ),
         label = "wear_glow_pulse"
@@ -570,26 +637,50 @@ private fun WearRadialShell(
 
     AppScaffold(timeText = { TimeText() }) {
         ScreenScaffold { contentPadding ->
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .drawBehind {
-                        drawRect(color = Color.Black)
-                        val minRadius = 380f
-                        val maxRadius = if (isRefreshing) 440f else 410f
-                        val radius = minRadius + (maxRadius - minRadius) * pulse
-                        drawRect(
-                            brush = Brush.radialGradient(
-                                colors = listOf(animatedGlow, Color.Black),
-                                radius = radius
-                            )
-                        )
-                    }
-            ) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                WearGlowBackground(
+                    glowColorState = animatedGlowState,
+                    pulseState = pulseState,
+                    isRefreshing = isRefreshing,
+                    modifier = Modifier.fillMaxSize()
+                )
                 content(contentPadding.calculateTopPadding(), contentPadding.calculateBottomPadding())
             }
         }
     }
+}
+
+@Composable
+private fun WearGlowBackground(
+    glowColorState: State<Color>,
+    pulseState: State<Float>,
+    isRefreshing: Boolean,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier.drawWithCache {
+            val baseRadius = maxOf(size.width, size.height) * 0.9f
+            var lastGlow = Color.Unspecified
+            var cachedBrush = Brush.radialGradient(
+                colors = listOf(Color.Transparent, Color.Transparent),
+                radius = baseRadius
+            )
+            onDrawBehind {
+                drawRect(color = Color.Black)
+                val glow = glowColorState.value
+                if (glow != lastGlow) {
+                    lastGlow = glow
+                    cachedBrush = Brush.radialGradient(
+                        colors = listOf(glow, Color.Transparent),
+                        radius = baseRadius
+                    )
+                }
+                val pulse = pulseState.value
+                val alpha = if (isRefreshing) 0.70f + 0.30f * pulse else 0.85f + 0.15f * pulse
+                drawRect(brush = cachedBrush, alpha = alpha)
+            }
+        }
+    )
 }
 
 private fun resolveDisplayRegion(activeAlert: AlertEvent?, fallbackRegion: String): String {

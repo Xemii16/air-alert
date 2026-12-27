@@ -289,11 +289,15 @@ class BackendClient private constructor(context: Context) {
         _selectedRegion.value = SelectedRegionConfig.NONE
         _isTopicSyncPending.value = true
         AirAlertFirebaseMessagingService.clearAlertState(appContext)
-        PhoneAlertAlarmService.stopFromPhoneDismiss(appContext)
-        ensureTopicSubscriptions(SelectedRegionConfig.NONE)
-        val wearSender = PhoneWearMessageSender(appContext)
-        wearSender.syncSelectedRegion(SelectedRegionConfig.NONE)
-        wearSender.sendStopAlert()
+        PhoneAlertAlarmService.cancelAlertNotifications(appContext)
+        clientScope.launch {
+            ensureTopicSubscriptions(SelectedRegionConfig.NONE)
+        }
+        clientScope.launch {
+            val wearSender = PhoneWearMessageSender(appContext)
+            wearSender.syncSelectedRegion(SelectedRegionConfig.NONE)
+            wearSender.sendStopAlert()
+        }
         return true
     }
 
@@ -310,10 +314,14 @@ class BackendClient private constructor(context: Context) {
         _isTopicSyncPending.value = true
         if (regionChanged) {
             AirAlertFirebaseMessagingService.clearAlertState(appContext)
-            PhoneAlertAlarmService.stopFromPhoneDismiss(appContext)
+            PhoneAlertAlarmService.cancelAlertNotifications(appContext)
         }
-        ensureTopicSubscriptions(newRegion)
-        PhoneWearMessageSender(appContext).syncSelectedRegion(newRegion)
+        clientScope.launch {
+            ensureTopicSubscriptions(newRegion)
+        }
+        clientScope.launch {
+            PhoneWearMessageSender(appContext).syncSelectedRegion(newRegion)
+        }
         if (_isServerConfigured.value) {
             fetchCurrentAlertStatus(newRegion)
         }

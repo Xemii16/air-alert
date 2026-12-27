@@ -52,6 +52,7 @@ dependencies {
     implementation(libs.androidx.wear.compose.material3)
     implementation(libs.androidx.wear.compose.foundation)
     implementation(libs.androidx.wear.compose.navigation)
+    implementation(libs.androidx.wear.ongoing)
     implementation(libs.androidx.graphics.shapes)
     debugImplementation(libs.androidx.wear.compose.ui.tooling)
 

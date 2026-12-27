@@ -9,6 +9,7 @@ material3 = "1.5.0-rc01"
 graphicsShapes = "1.0.1"
 playServicesWearable = "19.0.0"
 wearCompose = "1.7.1"
+wearOngoing = "1.0.0"
 coroutines = "1.9.0"
 firebaseMessaging = "24.1.0"
 springBoot = "3.4.0"
@@ -37,6 +38,7 @@ androidx-wear-compose-material3 = { group = "androidx.wear.compose", name = "com
 androidx-wear-compose-foundation = { group = "androidx.wear.compose", name = "compose-foundation", version.ref = "wearCompose" }
 androidx-wear-compose-navigation = { group = "androidx.wear.compose", name = "compose-navigation", version.ref = "wearCompose" }
 androidx-wear-compose-ui-tooling = { group = "androidx.wear.compose", name = "compose-ui-tooling", version.ref = "wearCompose" }
+androidx-wear-ongoing = { group = "androidx.wear", name = "wear-ongoing", version.ref = "wearOngoing" }
 
 # Play Services Wearable & Firebase
 play-services-wearable = { group = "com.google.android.gms", name = "play-services-wearable", version.ref = "playServicesWearable" }

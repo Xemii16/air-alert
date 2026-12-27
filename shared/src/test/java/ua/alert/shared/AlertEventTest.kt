@@ -2,8 +2,10 @@ package ua.alert.shared
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.Instant
 
 class AlertEventTest {
 
@@ -333,5 +335,52 @@ class AlertEventTest {
         val step6 = LineageAlertAggregator.applyFcmSnapshot(step5.snapshotsByRegion, districtClear, lutsk)
         assertFalse(step6.aggregatedEvent.isActive)
         assertTrue(step6.snapshotsByRegion.isEmpty())
+    }
+
+    @Test
+    fun testEarliestActiveCreatedAtMs_multipleLevels() {
+        val event = AlertEvent(
+            regionId = "14",
+            threatType = ThreatType.AIR_RAID,
+            dangerLevel = DangerLevel.RED,
+            isActive = true,
+            activeAlertLevels = listOf(
+                ActiveAlertLevel(DangerLevel.RED, "Missile threat", "2026-09-07T12:05:00Z", "AIR"),
+                ActiveAlertLevel(DangerLevel.YELLOW, "UAV activity", "2026-09-07T11:42:00Z", "AIR"),
+                ActiveAlertLevel(DangerLevel.RED, "Ballistic threat", "2026-09-07T11:55:00Z", "AIR")
+            )
+        )
+        assertEquals(Instant.parse("2026-09-07T11:42:00Z").toEpochMilli(), event.earliestActiveCreatedAtMs())
+    }
+
+    @Test
+    fun testEarliestActiveCreatedAtMs_offsetAndInstant() {
+        val event = AlertEvent(
+            regionId = "14",
+            threatType = ThreatType.AIR_RAID,
+            dangerLevel = DangerLevel.RED,
+            isActive = true,
+            activeAlertLevels = listOf(
+                ActiveAlertLevel(DangerLevel.RED, "Missile threat", "2026-09-07T12:05:00Z", "AIR"),
+                // 13:40+02:00 == 11:40Z (earlier than 12:05Z)
+                ActiveAlertLevel(DangerLevel.YELLOW, "UAV activity", "2026-09-07T13:40:00+02:00", "AIR")
+            )
+        )
+        assertEquals(Instant.parse("2026-09-07T11:40:00Z").toEpochMilli(), event.earliestActiveCreatedAtMs())
+    }
+
+    @Test
+    fun testEarliestActiveCreatedAtMs_blankOrInvalidReturnsNull() {
+        val event = AlertEvent(
+            regionId = "14",
+            threatType = ThreatType.AIR_RAID,
+            dangerLevel = DangerLevel.YELLOW,
+            isActive = true,
+            activeAlertLevels = listOf(
+                ActiveAlertLevel(DangerLevel.YELLOW, "UAV activity", "", "AIR"),
+                ActiveAlertLevel(DangerLevel.YELLOW, "UAV activity", "not-a-timestamp", "AIR")
+            )
+        )
+        assertNull(event.earliestActiveCreatedAtMs())
     }
 }

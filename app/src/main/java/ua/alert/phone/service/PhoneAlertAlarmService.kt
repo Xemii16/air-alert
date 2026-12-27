@@ -8,6 +8,10 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
 import android.os.Build
 import android.os.IBinder
 import android.util.Log
@@ -89,11 +93,17 @@ class PhoneAlertAlarmService : Service() {
                     currentActiveEvent = event
                     val prefs = AppPreferencesRepository.getInstance(this).preferences.value
                     val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-                    nm.notify(NOTIFICATION_ID, buildAlarmNotification(this, event, prefs))
+                    nm.notify(
+                        NOTIFICATION_ID,
+                        buildAlarmNotification(this, event, prefs, showStopAction = _isVibrating.value)
+                    )
                 }
             }
             ACTION_STOP_ALARM -> {
                 handleStopAlarm()
+            }
+            ACTION_CANCEL_ALL -> {
+                handleCancelAll()
             }
         }
 
@@ -114,15 +124,20 @@ class PhoneAlertAlarmService : Service() {
         currentActiveEvent = event
 
         ensureNotificationChannels(this)
-        startForegroundWithSpecialUse(buildAlarmNotification(this, event, prefs))
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.cancel(ALL_CLEAR_NOTIFICATION_ID)
+        startForegroundWithSpecialUse(
+            buildAlarmNotification(this, event, prefs, showStopAction = !silentNotificationOnly)
+        )
 
         if (silentNotificationOnly) {
             _isVibrating.value = false
             vibrator.stop()
+            detachForegroundAndStop()
             return
         }
 
-        playConfiguredVibrationBurst(prefs)
+        playConfiguredVibrationBurst(prefs, event)
 
         if (prefs.repeatReminderEnabled && prefs.vibrationDuration != VibrationDuration.UNTIL_DISMISSED) {
             reminderJob = serviceScope.launch {
@@ -132,15 +147,17 @@ class PhoneAlertAlarmService : Service() {
                     if (!latestEvent.isActive) break
                     val latestPrefs = AppPreferencesRepository.getInstance(this@PhoneAlertAlarmService).preferences.value
                     if (!latestPrefs.repeatReminderEnabled) break
-                    playConfiguredVibrationBurst(latestPrefs)
+                    playConfiguredVibrationBurst(latestPrefs, latestEvent)
                 }
             }
         }
     }
 
-    private fun playConfiguredVibrationBurst(prefs: AlertPreferences) {
+    private fun playConfiguredVibrationBurst(prefs: AlertPreferences, event: AlertEvent) {
         vibrationStopJob?.cancel()
         _isVibrating.value = true
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.notify(NOTIFICATION_ID, buildAlarmNotification(this, event, prefs, showStopAction = true))
         vibrator.startRepeatingAlarm(
             intensity = prefs.vibrationIntensity,
             bypassDnd = prefs.bypassDnd
@@ -151,6 +168,14 @@ class PhoneAlertAlarmService : Service() {
                 delay(durationSec * 1000L)
                 vibrator.stop()
                 _isVibrating.value = false
+                val active = currentActiveEvent
+                if (active != null && active.isActive) {
+                    val latestPrefs = AppPreferencesRepository.getInstance(this@PhoneAlertAlarmService).preferences.value
+                    nm.notify(NOTIFICATION_ID, buildAlarmNotification(this@PhoneAlertAlarmService, active, latestPrefs, showStopAction = false))
+                    if (!latestPrefs.repeatReminderEnabled) {
+                        detachForegroundAndStop()
+                    }
+                }
             }
         }
     }
@@ -172,24 +197,53 @@ class PhoneAlertAlarmService : Service() {
             )
         }
         ensureNotificationChannels(this)
-        startForegroundWithSpecialUse(buildAllClearNotification(this, event, prefs))
+        clearAlertStartTimestamp(this)
+        dismissForegroundAndNotification()
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.notify(ALL_CLEAR_NOTIFICATION_ID, buildAllClearNotification(this, event, prefs))
+        stopSelf()
+    }
 
-        autoDismissJob = serviceScope.launch {
-            delay(15_000L)
+    private fun handleStopAlarm() {
+        Log.i(TAG, "Stopping phone alert vibration; keeping Live Update if alert is active")
+        autoDismissJob?.cancel()
+        vibrationStopJob?.cancel()
+        reminderJob?.cancel()
+        _isVibrating.value = false
+        vibrator.stop()
+
+        AirAlertFirebaseMessagingService.initPersistedState(this)
+        val activeEvent = currentActiveEvent ?: AirAlertFirebaseMessagingService.currentAlertState.value
+        if (activeEvent != null && activeEvent.isActive) {
+            val prefs = AppPreferencesRepository.getInstance(this).preferences.value
+            ensureNotificationChannels(this)
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.notify(NOTIFICATION_ID, buildAlarmNotification(this, activeEvent, prefs, showStopAction = false))
+            detachForegroundAndStop()
+        } else {
+            currentActiveEvent = null
             dismissForegroundAndNotification()
             stopSelf()
         }
     }
 
-    private fun handleStopAlarm() {
-        Log.i(TAG, "Stopping phone alert vibration and cancelling notification")
+    private fun handleCancelAll() {
+        Log.i(TAG, "Cancelling phone alert vibration and all alert notifications")
         autoDismissJob?.cancel()
         vibrationStopJob?.cancel()
         reminderJob?.cancel()
         currentActiveEvent = null
         _isVibrating.value = false
         vibrator.stop()
+        clearAlertStartTimestamp(this)
         dismissForegroundAndNotification()
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.cancel(ALL_CLEAR_NOTIFICATION_ID)
+        stopSelf()
+    }
+
+    private fun detachForegroundAndStop() {
+        stopForeground(STOP_FOREGROUND_DETACH)
         stopSelf()
     }
 
@@ -217,8 +271,17 @@ class PhoneAlertAlarmService : Service() {
         vibrationStopJob?.cancel()
         reminderJob?.cancel()
         vibrator.stop()
-        dismissForegroundAndNotification()
-        stopSelf()
+        AirAlertFirebaseMessagingService.initPersistedState(this)
+        val activeEvent = currentActiveEvent ?: AirAlertFirebaseMessagingService.currentAlertState.value
+        if (activeEvent != null && activeEvent.isActive) {
+            val prefs = AppPreferencesRepository.getInstance(this).preferences.value
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.notify(NOTIFICATION_ID, buildAlarmNotification(this, activeEvent, prefs, showStopAction = false))
+            detachForegroundAndStop()
+        } else {
+            dismissForegroundAndNotification()
+            stopSelf()
+        }
         super.onTaskRemoved(rootIntent)
     }
 
@@ -240,12 +303,16 @@ class PhoneAlertAlarmService : Service() {
         const val CHANNEL_ID_STATUS = "air_alert_phone_status_channel_v1"
         const val NOTIFICATION_ID = 2001
         const val OFFLINE_NOTIFICATION_ID = 2002
+        const val ALL_CLEAR_NOTIFICATION_ID = 2004
         private const val REMINDER_INTERVAL_MS = 5 * 60_000L
+        private const val NOTIF_PREFS_NAME = "air_alert_notif_prefs"
+        private const val KEY_ACTIVE_ALERT_STARTED_AT_MS = "active_alert_started_at_ms"
 
         const val ACTION_START_ALERT = "ua.alert.phone.START_ALERT"
         const val ACTION_ALL_CLEAR = "ua.alert.phone.ALL_CLEAR"
         const val ACTION_UPDATE_NOTIFICATION = "ua.alert.phone.UPDATE_NOTIFICATION"
         const val ACTION_STOP_ALARM = "ua.alert.phone.STOP_ALARM"
+        const val ACTION_CANCEL_ALL = "ua.alert.phone.CANCEL_ALL"
 
         const val EXTRA_ALERT_JSON = "extra_alert_json"
         const val EXTRA_SILENT_NOTIFICATION_ONLY = "extra_silent_notification_only"
@@ -275,7 +342,11 @@ class PhoneAlertAlarmService : Service() {
                 val prefs = AppPreferencesRepository.getInstance(appContext).preferences.value
                 ensureNotificationChannels(appContext)
                 val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-                nm.notify(NOTIFICATION_ID, buildAlarmNotification(appContext, event, prefs))
+                nm.cancel(ALL_CLEAR_NOTIFICATION_ID)
+                nm.notify(
+                    NOTIFICATION_ID,
+                    buildAlarmNotification(appContext, event, prefs, showStopAction = !silentNotificationOnly)
+                )
                 if (!silentNotificationOnly) {
                     _isVibrating.value = true
                     PhoneAlertVibrator(appContext).startRepeatingAlarm(
@@ -303,9 +374,11 @@ class PhoneAlertAlarmService : Service() {
                 Log.w(TAG, "Foreground service all-clear start blocked; using fallback: ${e.message}")
                 val prefs = AppPreferencesRepository.getInstance(appContext).preferences.value
                 ensureNotificationChannels(appContext)
+                clearAlertStartTimestamp(appContext)
                 _isVibrating.value = false
                 val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-                nm.notify(NOTIFICATION_ID, buildAllClearNotification(appContext, event, prefs))
+                nm.cancel(NOTIFICATION_ID)
+                nm.notify(ALL_CLEAR_NOTIFICATION_ID, buildAllClearNotification(appContext, event, prefs))
                 if (!silentNotificationOnly) {
                     PhoneAlertVibrator(appContext).playAllClearPulse(
                         intensity = prefs.vibrationIntensity,
@@ -346,17 +419,51 @@ class PhoneAlertAlarmService : Service() {
             nm.cancel(OFFLINE_NOTIFICATION_ID)
         }
 
-        fun updateActiveNotificationIfRunning(context: Context, event: AlertEvent) {
-            if (instance == null) return
+        fun syncLiveUpdateNotification(context: Context, event: AlertEvent) {
             val appContext = context.applicationContext
-            val intent = Intent(appContext, PhoneAlertAlarmService::class.java).apply {
-                action = ACTION_UPDATE_NOTIFICATION
-                putExtra(EXTRA_ALERT_JSON, event.toJson())
+            if (!event.isActive) {
+                cancelAlertNotifications(appContext)
+                return
             }
-            try {
-                appContext.startService(intent)
-            } catch (e: Exception) {
-                Log.w(TAG, "Could not update phone alert notification: ${e.message}")
+            if (instance != null) {
+                val intent = Intent(appContext, PhoneAlertAlarmService::class.java).apply {
+                    action = ACTION_UPDATE_NOTIFICATION
+                    putExtra(EXTRA_ALERT_JSON, event.toJson())
+                }
+                try {
+                    appContext.startService(intent)
+                    return
+                } catch (e: Exception) {
+                    Log.w(TAG, "Could not update running PhoneAlertAlarmService: ${e.message}")
+                }
+            }
+            val prefs = AppPreferencesRepository.getInstance(appContext).preferences.value
+            ensureNotificationChannels(appContext)
+            val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.cancel(ALL_CLEAR_NOTIFICATION_ID)
+            nm.notify(
+                NOTIFICATION_ID,
+                buildAlarmNotification(appContext, event, prefs, showStopAction = _isVibrating.value)
+            )
+        }
+
+        fun cancelAlertNotifications(context: Context) {
+            val appContext = context.applicationContext
+            _isVibrating.value = false
+            clearAlertStartTimestamp(appContext)
+            PhoneAlertVibrator(appContext).stop()
+            val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.cancel(NOTIFICATION_ID)
+            nm.cancel(ALL_CLEAR_NOTIFICATION_ID)
+            if (instance != null) {
+                val intent = Intent(appContext, PhoneAlertAlarmService::class.java).apply {
+                    action = ACTION_CANCEL_ALL
+                }
+                try {
+                    appContext.startService(intent)
+                } catch (e: Exception) {
+                    Log.w(TAG, "Could not deliver CANCEL_ALL to PhoneAlertAlarmService: ${e.message}")
+                }
             }
         }
 
@@ -372,17 +479,29 @@ class PhoneAlertAlarmService : Service() {
             val appContext = context.applicationContext
             _isVibrating.value = false
             PhoneAlertVibrator(appContext).stop()
-            val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            nm.cancel(NOTIFICATION_ID)
             if (instance != null) {
                 val intent = Intent(appContext, PhoneAlertAlarmService::class.java).apply {
                     action = ACTION_STOP_ALARM
                 }
                 try {
                     appContext.startService(intent)
+                    return
                 } catch (e: Exception) {
                     Log.w(TAG, "Could not deliver STOP_ALARM to PhoneAlertAlarmService: ${e.message}")
                 }
+            }
+            AirAlertFirebaseMessagingService.initPersistedState(appContext)
+            val activeEvent = AirAlertFirebaseMessagingService.currentAlertState.value
+            val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (activeEvent != null && activeEvent.isActive) {
+                val prefs = AppPreferencesRepository.getInstance(appContext).preferences.value
+                ensureNotificationChannels(appContext)
+                nm.notify(
+                    NOTIFICATION_ID,
+                    buildAlarmNotification(appContext, activeEvent, prefs, showStopAction = false)
+                )
+            } else {
+                nm.cancel(NOTIFICATION_ID)
             }
         }
 
@@ -429,10 +548,68 @@ class PhoneAlertAlarmService : Service() {
             }
         }
 
+        private fun notificationSmallIconFor(dangerLevel: DangerLevel): Int = when (dangerLevel) {
+            DangerLevel.RED -> R.drawable.ic_notif_rocket_launch
+            DangerLevel.YELLOW -> R.drawable.ic_notif_drone
+            DangerLevel.GREEN -> R.drawable.ic_notif_shield
+        }
+
+        private fun notificationAccentColorFor(dangerLevel: DangerLevel): Int = when (dangerLevel) {
+            DangerLevel.RED -> 0xFFB3261E.toInt()
+            DangerLevel.YELLOW -> 0xFF795A0C.toInt()
+            DangerLevel.GREEN -> 0xFF376A3E.toInt()
+        }
+
+        private fun resolveAlertStartTimestampMs(context: Context, event: AlertEvent): Long {
+            val prefs = context.applicationContext.getSharedPreferences(NOTIF_PREFS_NAME, Context.MODE_PRIVATE)
+            val earliest = event.earliestActiveCreatedAtMs()
+            if (earliest != null && earliest > 0L) {
+                prefs.edit().putLong(KEY_ACTIVE_ALERT_STARTED_AT_MS, earliest).apply()
+                return earliest
+            }
+            val persisted = prefs.getLong(KEY_ACTIVE_ALERT_STARTED_AT_MS, 0L)
+            if (persisted > 0L) {
+                return persisted
+            }
+            val fallback = if (event.timestamp > 0L) event.timestamp else System.currentTimeMillis()
+            prefs.edit().putLong(KEY_ACTIVE_ALERT_STARTED_AT_MS, fallback).apply()
+            return fallback
+        }
+
+        private fun clearAlertStartTimestamp(context: Context) {
+            context.applicationContext
+                .getSharedPreferences(NOTIF_PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .remove(KEY_ACTIVE_ALERT_STARTED_AT_MS)
+                .apply()
+        }
+
+        private fun createAlertLargeIcon(context: Context, dangerLevel: DangerLevel): Bitmap {
+            val sizePx = (48f * context.resources.displayMetrics.density).toInt().coerceAtLeast(96)
+            val bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bitmap)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = notificationAccentColorFor(dangerLevel)
+                style = Paint.Style.FILL
+            }
+            val radius = sizePx / 2f
+            canvas.drawCircle(radius, radius, radius, paint)
+
+            val drawable = ContextCompat.getDrawable(context, notificationSmallIconFor(dangerLevel))?.mutate()
+            if (drawable != null) {
+                drawable.setTint(Color.WHITE)
+                val inset = (sizePx * 0.22f).toInt()
+                drawable.setBounds(inset, inset, sizePx - inset, sizePx - inset)
+                drawable.draw(canvas)
+            }
+            return bitmap
+        }
+
         private fun buildAlarmNotification(
             context: Context,
             event: AlertEvent,
-            prefs: AlertPreferences
+            prefs: AlertPreferences,
+            showStopAction: Boolean
         ): Notification {
             val localized = AppLocaleHelper.wrapContext(context)
             val copy = localizedThreatCopy(localized, event)
@@ -448,13 +625,13 @@ class PhoneAlertAlarmService : Service() {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
 
-            val dismissIntent = Intent(context, PhoneAlertDismissReceiver::class.java).apply {
-                action = PhoneAlertDismissReceiver.ACTION_DISMISS_ALERT
+            val repostIntent = Intent(context, PhoneAlertDismissReceiver::class.java).apply {
+                action = PhoneAlertDismissReceiver.ACTION_REPOST_ACTIVE_ALERT
             }
-            val dismissPendingIntent = PendingIntent.getBroadcast(
+            val repostPendingIntent = PendingIntent.getBroadcast(
                 context,
-                101,
-                dismissIntent,
+                104,
+                repostIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
 
@@ -465,25 +642,53 @@ class PhoneAlertAlarmService : Service() {
                 event.region.ifBlank { copy.body }
             }
 
-            return NotificationCompat.Builder(context, channelId)
-                .setSmallIcon(android.R.drawable.ic_dialog_alert)
+            val startTimestampMs = resolveAlertStartTimestampMs(context, event)
+
+            val builder = Notification.Builder(context, channelId)
+                .setSmallIcon(notificationSmallIconFor(event.dangerLevel))
+                .setLargeIcon(createAlertLargeIcon(context, event.dangerLevel))
+                .setColor(notificationAccentColorFor(event.dangerLevel))
                 .setContentTitle(copy.title)
                 .setContentText(contentSummary)
-                .setStyle(NotificationCompat.BigTextStyle().bigText(contentSummary))
-                .setPriority(NotificationCompat.PRIORITY_MAX)
-                .setCategory(NotificationCompat.CATEGORY_ALARM)
-                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setStyle(Notification.BigTextStyle().bigText(contentSummary))
+                .setCategory(Notification.CATEGORY_ALARM)
+                .setVisibility(Notification.VISIBILITY_PUBLIC)
                 .setContentIntent(contentPendingIntent)
+                .setDeleteIntent(repostPendingIntent)
                 .setLocalOnly(true)
-                .setOngoing(false)
-                .setSilent(true)
-                .setDeleteIntent(dismissPendingIntent)
-                .addAction(
-                    android.R.drawable.ic_menu_close_clear_cancel,
-                    localized.getString(R.string.action_close),
-                    dismissPendingIntent
+                .setOngoing(true)
+                .setAutoCancel(false)
+                .setOnlyAlertOnce(true)
+                .setShowWhen(true)
+                .setWhen(startTimestampMs)
+                .setUsesChronometer(true)
+
+            if (Build.VERSION.SDK_INT >= 36) {
+                builder.setRequestPromotedOngoing(true)
+            }
+
+            if (showStopAction) {
+                val dismissIntent = Intent(context, PhoneAlertDismissReceiver::class.java).apply {
+                    action = PhoneAlertDismissReceiver.ACTION_DISMISS_ALERT
+                }
+                val dismissPendingIntent = PendingIntent.getBroadcast(
+                    context,
+                    101,
+                    dismissIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                 )
-                .build()
+                builder.addAction(
+                    Notification.Action.Builder(
+                        null,
+                        localized.getString(R.string.action_stop),
+                        dismissPendingIntent
+                    ).build()
+                )
+            }
+
+            val notification = builder.build()
+            notification.flags = notification.flags or Notification.FLAG_NO_CLEAR or Notification.FLAG_ONGOING_EVENT
+            return notification
         }
 
         private fun buildAllClearNotification(
@@ -504,18 +709,10 @@ class PhoneAlertAlarmService : Service() {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
 
-            val dismissIntent = Intent(context, PhoneAlertDismissReceiver::class.java).apply {
-                action = PhoneAlertDismissReceiver.ACTION_DISMISS_ALERT
-            }
-            val dismissPendingIntent = PendingIntent.getBroadcast(
-                context,
-                103,
-                dismissIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
-
             return NotificationCompat.Builder(context, channelId)
-                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setSmallIcon(R.drawable.ic_notif_shield)
+                .setLargeIcon(createAlertLargeIcon(context, DangerLevel.GREEN))
+                .setColor(notificationAccentColorFor(DangerLevel.GREEN))
                 .setContentTitle(localized.getString(R.string.threat_all_clear_title))
                 .setContentText(event.region.ifBlank { localized.getString(R.string.threat_all_clear_body) })
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
@@ -523,9 +720,9 @@ class PhoneAlertAlarmService : Service() {
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .setContentIntent(contentPendingIntent)
                 .setLocalOnly(true)
+                .setOngoing(false)
                 .setAutoCancel(true)
                 .setSilent(true)
-                .setDeleteIntent(dismissPendingIntent)
                 .build()
         }
     }

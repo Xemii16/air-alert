@@ -738,8 +738,7 @@ fun ServerSettingsScreen(
     modifier: Modifier = Modifier,
     savedUrl: String,
     isVerifying: Boolean,
-    verifyMessage: String?,
-    verifySuccess: Boolean?,
+    verifyError: String?,
     onSaveAndVerify: (String) -> Unit,
     onBack: () -> Unit
 ) {
@@ -794,24 +793,15 @@ fun ServerSettingsScreen(
                 modifier = Modifier.fillMaxWidth()
             )
 
-            AnimatedVisibility(visible = verifyMessage != null && !isVerifying) {
-                val isOk = verifySuccess == true
+            AnimatedVisibility(visible = verifyError != null && !isVerifying) {
                 Surface(
                     shape = RoundedCornerShape(16.dp),
-                    color = if (isOk) {
-                        MaterialTheme.colorScheme.secondaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.errorContainer
-                    },
-                    contentColor = if (isOk) {
-                        MaterialTheme.colorScheme.onSecondaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.onErrorContainer
-                    },
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = verifyMessage.orEmpty(),
+                        text = verifyError.orEmpty(),
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.padding(14.dp)
                     )
