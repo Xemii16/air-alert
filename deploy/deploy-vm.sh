@@ -41,7 +41,14 @@ if sudo test -f "${APP_DIR}/air-alert-backend.jar"; then
 fi
 sudo install -m 0644 -o airalert -g airalert "${STAGING_DIR}/air-alert-backend.jar" "${APP_DIR}/air-alert-backend.jar.new"
 sudo mv -f "${APP_DIR}/air-alert-backend.jar.new" "${APP_DIR}/air-alert-backend.jar"
+if [ -f "${STAGING_DIR}/notify-failure.sh" ]; then
+    sudo install -m 0755 -o root -g airalert "${STAGING_DIR}/notify-failure.sh" "${APP_DIR}/notify-failure.sh"
+fi
 sudo chown -R airalert:airalert "${APP_DIR}"
+if sudo test -f "${APP_DIR}/notify-failure.sh"; then
+    sudo chown root:airalert "${APP_DIR}/notify-failure.sh"
+    sudo chmod 0755 "${APP_DIR}/notify-failure.sh"
+fi
 sudo chmod 0750 "${CONF_DIR}"
 sudo chown root:airalert "${CONF_DIR}"
 if sudo test -f "${CONF_DIR}/backend.env"; then

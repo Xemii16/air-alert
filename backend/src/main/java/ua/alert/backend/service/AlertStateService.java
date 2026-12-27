@@ -1,7 +1,9 @@
 package ua.alert.backend.service;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -36,6 +38,7 @@ public class AlertStateService {
     private final RegionHierarchyService hierarchyService;
     private final Map<String, ConcurrentHashMap<String, List<ActiveAlertLevelDto>>> snapshotsByRegionAndType =
             new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, Instant> lastWebhookByRegion = new ConcurrentHashMap<>();
 
     public AlertStateService(RegionHierarchyService hierarchyService) {
         this.hierarchyService = hierarchyService;
@@ -83,70 +86,119 @@ public class AlertStateService {
             updated.put(alarmType, incoming);
             return updated;
         });
+        lastWebhookByRegion.put(regionId, Instant.now());
 
         return buildRegionSnapshot(regionId, resolvedRegionName, alarmType);
     }
 
+    public Instant getLatestWebhookTimeForLineage(String regionId) {
+        Set<String> lineage = resolveLineage(regionId);
+        Instant latest = null;
+        for (String id : lineage) {
+            Instant ts = lastWebhookByRegion.get(id);
+            if (ts != null && (latest == null || ts.isAfter(latest))) {
+                latest = ts;
+            }
+        }
+        return latest;
+    }
+
     /**
-     * Cold-start fallback for UkraineAlarm REST /api/v3/alerts/{regionId}.
+     * Reconciles alert state for [requestedRegionId] and its ancestor lineage from
+     * UkraineAlarm REST /api/v3/alerts/{regionId}.
+     * Passing null leaves existing state untouched (failed HTTP call); passing an empty list
+     * clears stale active alerts across the lineage.
      */
     public void applyRestApiAlerts(String requestedRegionId, List<AlertRegionModel> models) {
-        if (models == null || models.isEmpty()) {
+        if (models == null) {
             return;
         }
+
+        String normalizedRequested = requestedRegionId != null ? requestedRegionId.trim() : "";
+        Set<String> lineage = resolveLineage(normalizedRequested);
+        Map<String, Map<String, List<ActiveAlertLevelDto>>> groupedByRegion = new LinkedHashMap<>();
+
         for (AlertRegionModel model : models) {
             if (model == null) {
                 continue;
             }
-            String regionId = (model.getRegionId() != null && !model.getRegionId().isBlank())
+            String modelRegionId = (model.getRegionId() != null && !model.getRegionId().isBlank())
                     ? model.getRegionId().trim()
-                    : requestedRegionId;
-            if (regionId == null || regionId.isBlank()) {
+                    : normalizedRequested;
+            if (model.getActiveAlerts() == null) {
                 continue;
             }
 
-            Map<String, List<ActiveAlertLevelDto>> grouped = new LinkedHashMap<>();
-            if (model.getActiveAlerts() != null) {
-                for (AlertDto dto : model.getActiveAlerts()) {
-                    if (dto == null) {
-                        continue;
-                    }
-                    if (dto.getEndDate() != null && !dto.getEndDate().isBlank()) {
-                        continue;
-                    }
-                    String alarmType = normalizeAlarmType(dto.getAlertType());
-                    if (isIgnoredAlarmType(alarmType)) {
-                        continue;
-                    }
-                    if (dto.getActiveAlertLevels() != null && !dto.getActiveAlertLevels().isEmpty()) {
-                        for (ActiveAlertLevelDto item : dto.getActiveAlertLevels()) {
-                            if (item == null) {
-                                continue;
-                            }
-                            ActiveAlertLevelDto contextual = item.withContext(regionId, alarmType);
-                            if (!isIgnoredAlarmType(contextual.getAlarmType())) {
-                                grouped.computeIfAbsent(alarmType, k -> new ArrayList<>()).add(contextual);
-                            }
+            for (AlertDto dto : model.getActiveAlerts()) {
+                if (dto == null) {
+                    continue;
+                }
+                if (dto.getEndDate() != null && !dto.getEndDate().isBlank()) {
+                    continue;
+                }
+                String alarmType = normalizeAlarmType(dto.getAlertType());
+                if (isIgnoredAlarmType(alarmType)) {
+                    continue;
+                }
+                String alertOwnerId = (dto.getRegionId() != null && !dto.getRegionId().isBlank())
+                        ? dto.getRegionId().trim()
+                        : modelRegionId;
+                String targetRegionId = (alertOwnerId != null && !alertOwnerId.isBlank() && lineage.contains(alertOwnerId))
+                        ? alertOwnerId
+                        : (!normalizedRequested.isBlank() ? normalizedRequested : modelRegionId);
+                if (targetRegionId == null || targetRegionId.isBlank()) {
+                    continue;
+                }
+
+                Map<String, List<ActiveAlertLevelDto>> groupedByType =
+                        groupedByRegion.computeIfAbsent(targetRegionId, k -> new LinkedHashMap<>());
+
+                if (dto.getActiveAlertLevels() != null && !dto.getActiveAlertLevels().isEmpty()) {
+                    for (ActiveAlertLevelDto item : dto.getActiveAlertLevels()) {
+                        if (item == null) {
+                            continue;
                         }
-                    } else {
-                        String level = (dto.getAlertLevel() != null && !dto.getAlertLevel().isBlank())
-                                ? ActiveAlertLevelDto.normalizeAlertLevel(dto.getAlertLevel())
-                                : (("CHEMICAL".equals(alarmType) || "NUCLEAR".equals(alarmType)) ? "Yellow" : "Red");
-                        String reason = dto.getReason() != null ? dto.getReason().trim() : "";
-                        String created = dto.getLastUpdate() != null ? dto.getLastUpdate()
-                                : (dto.getStartDate() != null ? dto.getStartDate() : "");
-                        grouped.computeIfAbsent(alarmType, k -> new ArrayList<>())
-                                .add(new ActiveAlertLevelDto(level, reason, created, alarmType, regionId));
+                        ActiveAlertLevelDto contextual = item.withContext(targetRegionId, alarmType);
+                        if (!isIgnoredAlarmType(contextual.getAlarmType())) {
+                            groupedByType.computeIfAbsent(alarmType, k -> new ArrayList<>()).add(contextual);
+                        }
                     }
+                } else {
+                    String level = (dto.getAlertLevel() != null && !dto.getAlertLevel().isBlank())
+                            ? ActiveAlertLevelDto.normalizeAlertLevel(dto.getAlertLevel())
+                            : (("CHEMICAL".equals(alarmType) || "NUCLEAR".equals(alarmType)) ? "Yellow" : "Red");
+                    String reason = dto.getReason() != null ? dto.getReason().trim() : "";
+                    String created = dto.getLastUpdate() != null ? dto.getLastUpdate()
+                            : (dto.getStartDate() != null ? dto.getStartDate() : "");
+                    groupedByType.computeIfAbsent(alarmType, k -> new ArrayList<>())
+                            .add(new ActiveAlertLevelDto(level, reason, created, alarmType, targetRegionId));
                 }
             }
+        }
 
-            if (grouped.isEmpty()) {
-                snapshotsByRegionAndType.remove(regionId);
+        // Reconcile every region in the queried lineage so stale alerts cleared on the API are removed.
+        for (String id : lineage) {
+            Map<String, List<ActiveAlertLevelDto>> grouped = groupedByRegion.get(id);
+            if (grouped == null || grouped.isEmpty()) {
+                snapshotsByRegionAndType.remove(id);
             } else {
                 ConcurrentHashMap<String, List<ActiveAlertLevelDto>> map = new ConcurrentHashMap<>();
                 grouped.forEach((type, items) -> map.put(type, List.copyOf(items)));
-                snapshotsByRegionAndType.put(regionId, map);
+                snapshotsByRegionAndType.put(id, map);
+            }
+        }
+
+        // Store any extra owning region outside the queried lineage if returned by the API.
+        for (Map.Entry<String, Map<String, List<ActiveAlertLevelDto>>> entry : groupedByRegion.entrySet()) {
+            String targetId = entry.getKey();
+            if (lineage.contains(targetId)) {
+                continue;
+            }
+            Map<String, List<ActiveAlertLevelDto>> grouped = entry.getValue();
+            if (grouped != null && !grouped.isEmpty()) {
+                ConcurrentHashMap<String, List<ActiveAlertLevelDto>> map = new ConcurrentHashMap<>();
+                grouped.forEach((type, items) -> map.put(type, List.copyOf(items)));
+                snapshotsByRegionAndType.put(targetId, map);
             }
         }
     }
@@ -156,13 +208,25 @@ public class AlertStateService {
     }
 
     public RegionAlertSnapshot getAggregatedSnapshotForLineage(String regionId, String resolvedRegionName) {
-        Set<String> lineage = hierarchyService.getLineageIds(regionId);
+        Set<String> lineage = resolveLineage(regionId);
         List<ActiveAlertLevelDto> combined = new ArrayList<>();
+        Set<String> seenKeys = new LinkedHashSet<>();
         for (String id : lineage) {
             Map<String, List<ActiveAlertLevelDto>> byType = snapshotsByRegionAndType.get(id);
             if (byType != null) {
                 for (List<ActiveAlertLevelDto> items : byType.values()) {
-                    combined.addAll(items);
+                    for (ActiveAlertLevelDto item : items) {
+                        if (item == null) {
+                            continue;
+                        }
+                        String key = (item.getRegionId() != null ? item.getRegionId() : id)
+                                + "|" + (item.getAlarmType() != null ? item.getAlarmType() : "")
+                                + "|" + (item.getAlertLevel() != null ? item.getAlertLevel() : "")
+                                + "|" + (item.getReason() != null ? item.getReason() : "");
+                        if (seenKeys.add(key)) {
+                            combined.add(item);
+                        }
+                    }
                 }
             }
         }
@@ -175,6 +239,16 @@ public class AlertStateService {
 
     public void clearAll() {
         snapshotsByRegionAndType.clear();
+        lastWebhookByRegion.clear();
+    }
+
+    private Set<String> resolveLineage(String regionId) {
+        if (regionId == null || regionId.isBlank()) {
+            return Set.of();
+        }
+        String trimmed = regionId.trim();
+        Set<String> lineage = hierarchyService.getLineageIds(trimmed);
+        return (lineage != null && !lineage.isEmpty()) ? lineage : Set.of(trimmed);
     }
 
     private RegionAlertSnapshot buildRegionSnapshot(

@@ -16,6 +16,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -27,18 +28,22 @@ import androidx.wear.compose.material3.ScreenScaffold
 import androidx.wear.compose.material3.Text
 import androidx.wear.compose.material3.TimeText
 import ua.alert.shared.AlertEvent
-import ua.alert.shared.DangerLevel
+import ua.alert.wear.R
 import ua.alert.wear.ui.theme.AirAlertWearTheme
+import ua.alert.wear.ui.theme.WearEmblemShape
 import ua.alert.wear.ui.theme.WearExpressivePolygonBadge
 import ua.alert.wear.ui.theme.WearIcons
-import ua.alert.wear.ui.theme.rememberWearAlertPalette
+import ua.alert.wear.ui.theme.WearPalettes
 
+/**
+ * Wear OS v2 Screen 06: All Clear
+ */
 @Composable
 fun AllClearScreen(
     alert: AlertEvent,
     onDismissNotification: () -> Unit
 ) {
-    val palette = rememberWearAlertPalette(DangerLevel.GREEN)
+    val palette = WearPalettes.Green
     val isLargeWatch = LocalConfiguration.current.screenWidthDp >= 225
 
     AirAlertWearTheme {
@@ -72,28 +77,24 @@ fun AllClearScreen(
                             verticalArrangement = Arrangement.Center
                         ) {
                             WearExpressivePolygonBadge(
-                                vertices = 0,
+                                shape = WearEmblemShape.SUNNY,
                                 color = palette.badgeColor,
-                                modifier = Modifier.size(if (isLargeWatch) 48.dp else 40.dp)
+                                modifier = Modifier.size(if (isLargeWatch) 62.dp else 52.dp)
                             ) {
                                 Icon(
                                     imageVector = WearIcons.ShieldCheck,
                                     contentDescription = null,
                                     tint = palette.onBadge,
-                                    modifier = Modifier.size(if (isLargeWatch) 24.dp else 20.dp)
+                                    modifier = Modifier.size(if (isLargeWatch) 28.dp else 24.dp)
                                 )
                             }
 
                             Spacer(modifier = Modifier.height(6.dp))
 
                             Text(
-                                text = "Відбій тривоги",
-                                style = if (isLargeWatch) {
-                                    MaterialTheme.typography.titleMedium
-                                } else {
-                                    MaterialTheme.typography.titleSmall
-                                },
-                                fontWeight = FontWeight.Bold,
+                                text = stringResource(R.string.wear_all_clear_title),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Medium,
                                 color = palette.titleColor,
                                 textAlign = TextAlign.Center
                             )
@@ -103,7 +104,7 @@ fun AllClearScreen(
                             Text(
                                 text = alert.region,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = Color.White,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,

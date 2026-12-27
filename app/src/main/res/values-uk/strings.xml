@@ -1,0 +1,198 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Повітряна тривога</string>
+
+    <!-- Common -->
+    <string name="action_back">Назад</string>
+    <string name="action_close">Закрити</string>
+    <string name="action_cancel">Скасувати</string>
+    <string name="action_confirm">Підтвердити</string>
+    <string name="action_retry">Повторити</string>
+    <string name="action_refresh">Оновити</string>
+    <string name="action_connect">Підключити</string>
+    <string name="action_get_started">Почати роботу</string>
+    <string name="action_verify_and_save">Перевірити та зберегти</string>
+    <string name="action_test">Тест</string>
+    <string name="action_stop">Зупинити</string>
+    <string name="action_choose_another_server">Обрати інший сервер</string>
+    <string name="action_open_system_settings">Відкрити системні налаштування</string>
+    <string name="action_clear">Очистити</string>
+    <string name="action_select">Обрати</string>
+    <string name="action_remove_region">Прибрати регіон (вимкнути сповіщення)</string>
+
+    <!-- Navigation -->
+    <string name="nav_home">Головна</string>
+    <string name="nav_settings">Налаштування</string>
+
+    <!-- Onboarding: Server Setup -->
+    <string name="setup_title">Налаштування</string>
+    <string name="setup_subtitle">Додайте сервер тривог. Застосунок надішле запит до серверу для перевірки</string>
+    <string name="server_url_label">URL сервера</string>
+    <string name="server_url_placeholder">https://air-alert.duckdns.org</string>
+    <string name="server_verifying">Перевірка сервера…</string>
+    <string name="server_verified_format">Підтверджено (%1$d мс, %2$d регіонів)</string>
+    <string name="server_verify_failed">Перевірку сервера не пройдено</string>
+    <string name="server_saved_feedback">Сервер підтверджено та збережено</string>
+    <string name="error_enter_server_url">Введіть URL сервера тривог</string>
+    <string name="error_invalid_url">Некоректний формат URL</string>
+    <string name="error_server_http_ping">Сервер повернув HTTP %1$d замість відповіді Air Alert (/api/v1/ping)</string>
+    <string name="error_server_http">Сервер повернув HTTP %1$d</string>
+    <string name="error_server_unavailable">Сервер недоступний. Перевірте адресу або оберіть інший сервер.</string>
+    <string name="error_server_not_json">Цей сервер не є сервером Air Alert (відповідь не JSON)</string>
+    <string name="error_server_foreign">Перевірку не пройдено: це сторонній сервер, не Air Alert Backend</string>
+    <string name="error_server_not_configured">Сервер тривог ще не налаштовано</string>
+    <string name="error_regions_forbidden">Доступ заборонено (%1$d). Перевірте API-токен або налаштування сервера</string>
+    <string name="error_regions_fallback">Показано скорочений список областей: %1$s</string>
+    <string name="error_regions_fallback_generic">На сервері не завантажено повний довідник регіонів (перевірте UKRAINE_ALARM_API_TOKEN)</string>
+    <string name="error_server_unavailable_short">Сервер недоступний</string>
+
+    <!-- Onboarding: Permissions & Battery -->
+    <string name="permissions_title">Дозволи та батарея</string>
+    <string name="permissions_subtitle">Для миттєвих сповіщень тривоги необхідно надати дозволи додатку</string>
+    <string name="perm_notifications_title">Сповіщення</string>
+    <string name="perm_notifications_subtitle">Канал екстрених тривог активний</string>
+    <string name="perm_battery_title">Без обмежень батареї</string>
+    <string name="perm_battery_subtitle">Вимкніть оптимізацію батареї для фонової роботи</string>
+    <string name="perm_dnd_title">Поверх «Не турбувати»</string>
+    <string name="perm_dnd_subtitle">Вібрація спрацьовує у режимах, що блокують звук повідомлень</string>
+    <string name="perm_autostart_title">Автозапуск</string>
+    <string name="perm_system_section">Системні дозволи</string>
+    <string name="perm_battery_section">Батарея та фонова робота</string>
+
+    <!-- Home -->
+    <string name="home_title">Повітряна тривога</string>
+    <string name="home_updated_at">Оновлено о %1$s</string>
+    <string name="home_refresh_cd">Оновити статус</string>
+    <string name="home_change_region_cd">Змінити регіон</string>
+    <string name="home_no_region_title">Регіон не обрано</string>
+    <string name="home_no_region_body">Оберіть регіон, щоб отримувати сповіщення про тривоги</string>
+    <string name="home_safe_title">Тривоги немає</string>
+    <string name="home_safe_body">У вашому регіоні наразі все спокійно</string>
+    <string name="home_refreshing_title">Оновлення статусу</string>
+    <string name="home_refreshing_body">Перевірка актуальних тривог у регіоні</string>
+    <string name="home_region_cleared">Регіон прибрано — сповіщення вимкнено</string>
+    <string name="home_region_selected">Обрано регіон: %1$s</string>
+
+    <!-- Threat labels & instructions -->
+    <string name="threat_missile_title">Ракетна небезпека</string>
+    <string name="threat_missile_body">Негайно пройдіть в укриття або скористайтеся правилом двох стін</string>
+    <string name="threat_drone_title">Дронова небезпека</string>
+    <string name="threat_drone_body">Перейдіть у безпечне місце та тримайтеся подалі від вікон</string>
+    <string name="threat_artillery_title">Загроза артобстрілу</string>
+    <string name="threat_artillery_body">Негайно прямуйте до укриття</string>
+    <string name="threat_urban_title">Загроза вуличних боїв</string>
+    <string name="threat_urban_body">Залишайтеся в безпечному місці</string>
+    <string name="threat_chemical_title">Хімічна небезпека</string>
+    <string name="threat_chemical_body">Щільно зачиніть вікна та двері</string>
+    <string name="threat_nuclear_title">Радіаційна небезпека</string>
+    <string name="threat_nuclear_body">Залишайтеся в укритті</string>
+    <string name="threat_all_clear_title">Відбій тривоги</string>
+    <string name="threat_all_clear_body">Увага! Відбій повітряної тривоги</string>
+    <string name="threat_unknown_title">Небезпека</string>
+    <string name="threat_unknown_body">Негайно прямуйте до укриття</string>
+    <string name="level_red_short">Червоний</string>
+    <string name="level_yellow_short">Жовтий</string>
+
+    <!-- Region types -->
+    <string name="region_type_state">Область</string>
+    <string name="region_type_district">Район</string>
+    <string name="region_type_community">Громада</string>
+    <string name="region_type_settlement">Населений пункт</string>
+    <string name="region_type_city_district">Район міста</string>
+    <string name="region_type_generic">Регіон</string>
+
+    <!-- Dialog: Server Unavailable -->
+    <string name="dialog_server_unavailable_title">Сервер недоступний</string>
+    <string name="dialog_server_unavailable_body">Не вдалося з\'єднатися з сервером тривог</string>
+
+    <!-- Region Picker Sheet -->
+    <string name="region_sheet_title">Оберіть регіон</string>
+    <string name="region_search_root">Пошук громади чи міста…</string>
+    <string name="region_search_nested">Пошук громади у %1$s…</string>
+    <string name="region_currently_selected">Обрано зараз</string>
+    <string name="region_all_of">Увесь %1$s</string>
+    <string name="region_empty_search">Нічого не знайдено</string>
+    <string name="region_empty_list">Немає підпорядкованих регіонів</string>
+    <string name="region_subcount">%1$s • %2$d підпорядкованих</string>
+    <string name="region_fallback_warning">Завантажено скорочений список областей. Для вибору районів і громад налаштуйте UKRAINE_ALARM_API_TOKEN на сервері.</string>
+
+    <!-- Settings Hub -->
+    <string name="settings_title">Налаштування</string>
+    <string name="settings_section_vibration">Вібрація та сповіщення</string>
+    <string name="settings_vibration_title">Вібрація</string>
+    <string name="settings_duration_15s">15с</string>
+    <string name="settings_duration_30s">30с</string>
+    <string name="settings_duration_1m">1 хв</string>
+    <string name="settings_duration_2m">2 хв</string>
+    <string name="settings_duration_5m">5 хв</string>
+    <string name="settings_duration_until_dismiss">До скидання</string>
+    <string name="settings_intensity_label">Інтенсивність</string>
+    <string name="settings_intensity_soft">М\'яка</string>
+    <string name="settings_intensity_medium">Середня</string>
+    <string name="settings_intensity_max">Максимальна</string>
+    <string name="settings_alert_notifications_title">Сповіщення про тривоги</string>
+    <string name="settings_section_watches">Годинники</string>
+    <string name="settings_watch_fallback_name">Wear OS</string>
+    <string name="settings_watch_not_connected">Не підключено</string>
+    <string name="settings_section_server_app">Сервер і застосунок</string>
+    <string name="settings_server_title">Сервер тривог</string>
+    <string name="settings_server_not_set">Не налаштовано</string>
+    <string name="settings_server_offline_title">Втрата зв\'язку з сервером</string>
+    <string name="settings_server_offline_subtitle">Надсилаються сповіщення, якщо сервер не відповідає більше 5 хв</string>
+    <string name="settings_language_title">Мова</string>
+    <string name="settings_about_title">Про застосунок</string>
+    <string name="settings_version_short">Версія %1$s</string>
+    <string name="settings_version_full">Версія %1$s (%2$d)</string>
+
+    <!-- Settings: Alert Notifications -->
+    <string name="notif_section_threat_types">Типи загроз</string>
+    <string name="notif_section_behavior">Режими та поведінка</string>
+    <string name="notif_repeat_reminder_title">Повторне нагадування</string>
+    <string name="notif_repeat_reminder_subtitle">Повторювати сигнал кожні 5 хв, доки не вимкнете</string>
+
+    <!-- Settings: Watch -->
+    <string name="watch_status_synced">Синхронізовано з телефоном</string>
+    <string name="watch_status_disconnected">Не підключено</string>
+    <string name="watch_test_vibration">Перевірити вібрацію</string>
+    <string name="watch_stop_vibration">Зупинити</string>
+    <string name="watch_section_alerts">Тривоги на годиннику</string>
+    <string name="watch_show_alerts_title">Показувати тривоги</string>
+    <string name="watch_show_alerts_subtitle">Вмикати екран тривоги та вібрацію на годиннику</string>
+    <string name="watch_only_vibration_title">Вібрувати лише на годиннику</string>
+    <string name="watch_only_vibration_subtitle">Не дублювати вібрацію на телефоні, коли на руці</string>
+    <string name="watch_sync_dismiss_title">Синхронне скидання</string>
+    <string name="watch_sync_dismiss_subtitle">Зупиняти вібрацію на телефоні після скидання</string>
+
+    <!-- Settings: About -->
+    <string name="about_section_info">Інформація та система</string>
+    <string name="about_watch_app_title">Додаток на годиннику</string>
+    <string name="about_watch_app_subtitle">%1$s, версія %2$s</string>
+    <string name="about_permissions_subtitle">Забезпечує коректну роботу додатку завжди</string>
+    <string name="about_alert_source_title">Джерело тривог</string>
+    <string name="about_licenses_title">Ліцензії відкритого коду</string>
+
+    <!-- Settings: Licenses -->
+    <string name="licenses_section_android">Бібліотеки Android та Kotlin</string>
+    <string name="license_apache_2">Apache License 2.0</string>
+    <string name="license_android_sdk">Android Software Development Kit License</string>
+    <string name="license_apache_summary">Розповсюджується за ліцензією Apache License, Version 2.0. Повний текст: http://www.apache.org/licenses/LICENSE-2.0.</string>
+    <string name="license_sdk_summary">Розповсюджується відповідно до ліцензійної угоди Android Software Development Kit від Google LLC.</string>
+
+    <!-- Settings: Language -->
+    <string name="language_section_title">Мова застосунку</string>
+    <string name="language_uk_primary">Українська</string>
+    <string name="language_uk_secondary">Ukrainian</string>
+    <string name="language_en_primary">English</string>
+    <string name="language_en_secondary">Англійська</string>
+    <string name="language_supporting_note">Змінює мову інтерфейсу застосунку на телефоні та годиннику</string>
+
+    <!-- Notifications -->
+    <string name="notif_channel_alarm_name">Екстрені тривоги</string>
+    <string name="notif_channel_alarm_desc">Вібраційні сповіщення поверх режиму «Не турбувати»</string>
+    <string name="notif_channel_normal_name">Сповіщення про тривоги</string>
+    <string name="notif_channel_normal_desc">Сповіщення про тривоги з урахуванням режиму «Не турбувати»</string>
+    <string name="notif_channel_status_name">Статус з\'єднання з сервером</string>
+    <string name="notif_channel_status_desc">Сповіщення, якщо сервер не відповідає більше 5 хвилин</string>
+    <string name="notif_server_offline_title">Сервер тривог недоступний</string>
+    <string name="notif_server_offline_body">Сервер не відповідає більше 5 хвилин</string>
+</resources>

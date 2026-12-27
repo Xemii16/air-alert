@@ -25,6 +25,9 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import ua.alert.phone.R
+import ua.alert.phone.data.AppPreferencesRepository
+import ua.alert.phone.i18n.AppLocaleHelper
 import ua.alert.phone.service.AirAlertFirebaseMessagingService
 import ua.alert.phone.service.PhoneAlertAlarmService
 import ua.alert.phone.service.PhoneWearMessageSender
@@ -36,6 +39,7 @@ import ua.alert.shared.RegionNode
 import ua.alert.shared.SelectedRegionConfig
 import ua.alert.shared.ThreatType
 import ua.alert.shared.WatchAction
+import ua.alert.shared.WearServerStatus
 
 data class RegionsSourceState(
     val isLoading: Boolean = false,
@@ -77,6 +81,15 @@ class BackendClient private constructor(context: Context) {
 
     private val _isTopicSyncPending = MutableStateFlow(prefs.getBoolean(KEY_TOPIC_SYNC_PENDING, false))
     val isTopicSyncPending: StateFlow<Boolean> = _isTopicSyncPending.asStateFlow()
+
+    private val _wearServerStatus = MutableStateFlow(WearServerStatus())
+    val wearServerStatus: StateFlow<WearServerStatus> = _wearServerStatus.asStateFlow()
+
+    @Volatile
+    private var serverUnavailableSinceMs: Long? = null
+
+    @Volatile
+    private var serverOfflineNotified: Boolean = false
 
     private val _regionsSourceState = MutableStateFlow(
         RegionsSourceState(
@@ -180,16 +193,21 @@ class BackendClient private constructor(context: Context) {
      */
     suspend fun verifyServer(rawUrl: String): Result<ServerPingInfo> =
         withContext(Dispatchers.IO) {
+            val localized = AppLocaleHelper.wrapContext(appContext)
             val normalizedUrl = normalizeServerUrl(rawUrl)
 
             if (normalizedUrl.isEmpty()) {
-                return@withContext Result.failure(IllegalArgumentException("Введіть URL сервера тривог"))
+                return@withContext Result.failure(
+                    IllegalArgumentException(localized.getString(R.string.error_enter_server_url))
+                )
             }
 
             try {
                 URL(normalizedUrl)
             } catch (_: Exception) {
-                return@withContext Result.failure(IllegalArgumentException("Некоректний формат URL"))
+                return@withContext Result.failure(
+                    IllegalArgumentException(localized.getString(R.string.error_invalid_url))
+                )
             }
 
             val startNs = System.nanoTime()
@@ -204,7 +222,7 @@ class BackendClient private constructor(context: Context) {
 
                 if (code !in 200..299 || body.isNullOrBlank()) {
                     return@withContext Result.failure(
-                        IllegalStateException("Сервер повернув HTTP $code замість відповіді Air Alert (/api/v1/ping)")
+                        IllegalStateException(localized.getString(R.string.error_server_http_ping, code))
                     )
                 }
 
@@ -217,7 +235,7 @@ class BackendClient private constructor(context: Context) {
             } catch (e: Exception) {
                 Log.w(TAG, "Server ping failed for $normalizedUrl: ${e.message}")
                 Result.failure(
-                    IllegalStateException("Сервер недоступний. Перевірте адресу або оберіть інший сервер.")
+                    IllegalStateException(localized.getString(R.string.error_server_unavailable))
                 )
             }
         }
@@ -236,6 +254,7 @@ class BackendClient private constructor(context: Context) {
         ensureTopicSubscriptions(_selectedRegion.value, forceResubscribe = true)
         val wearSender = PhoneWearMessageSender(appContext)
         wearSender.syncSetupState(true)
+        wearSender.syncPreferences(AppPreferencesRepository.getInstance(appContext).preferences.value)
         wearSender.syncSelectedRegion(_selectedRegion.value)
         if (!_selectedRegion.value.isEmpty) {
             fetchCurrentAlertStatus(_selectedRegion.value)
@@ -269,7 +288,7 @@ class BackendClient private constructor(context: Context) {
             .apply()
         _selectedRegion.value = SelectedRegionConfig.NONE
         _isTopicSyncPending.value = true
-        AirAlertFirebaseMessagingService.updateCurrentAlertState(appContext, null)
+        AirAlertFirebaseMessagingService.clearAlertState(appContext)
         PhoneAlertAlarmService.stopFromPhoneDismiss(appContext)
         ensureTopicSubscriptions(SelectedRegionConfig.NONE)
         val wearSender = PhoneWearMessageSender(appContext)
@@ -282,12 +301,17 @@ class BackendClient private constructor(context: Context) {
         if (newRegion.isEmpty) {
             return clearSelectedRegion()
         }
+        val regionChanged = newRegion.activeRegionId != _selectedRegion.value.activeRegionId
         prefs.edit()
             .putString(KEY_SELECTED_REGION, newRegion.toJson())
             .putBoolean(KEY_TOPIC_SYNC_PENDING, true)
             .apply()
         _selectedRegion.value = newRegion
         _isTopicSyncPending.value = true
+        if (regionChanged) {
+            AirAlertFirebaseMessagingService.clearAlertState(appContext)
+            PhoneAlertAlarmService.stopFromPhoneDismiss(appContext)
+        }
         ensureTopicSubscriptions(newRegion)
         PhoneWearMessageSender(appContext).syncSelectedRegion(newRegion)
         if (_isServerConfigured.value) {
@@ -347,6 +371,7 @@ class BackendClient private constructor(context: Context) {
                         return@withContext parsed
                     }
                     if (parsed.isNotEmpty()) {
+                        val localized = AppLocaleHelper.wrapContext(appContext)
                         val hasCachedLive = hasValidLiveCache()
                         if (!hasCachedLive) {
                             deleteRegionsCacheFile()
@@ -357,8 +382,8 @@ class BackendClient private constructor(context: Context) {
                             _regionsTree.value = parsed
                         }
                         val fallbackMsg = resp.regionsError?.takeIf { it.isNotBlank() }?.let {
-                            "Показано скорочений список областей: $it"
-                        } ?: "На сервері не завантажено повний довідник регіонів (перевірте UKRAINE_ALARM_API_TOKEN на сервері)"
+                            localized.getString(R.string.error_regions_fallback, it)
+                        } ?: localized.getString(R.string.error_regions_fallback_generic)
                         _regionsSourceState.value = RegionsSourceState(
                             isLoading = false,
                             isLiveFromApi = hasCachedLive,
@@ -368,9 +393,10 @@ class BackendClient private constructor(context: Context) {
                         return@withContext _regionsTree.value
                     }
                 }
+                val localized = AppLocaleHelper.wrapContext(appContext)
                 val errMsg = when (code) {
-                    401, 403 -> "Доступ заборонено ($code). Перевірте API-токен або налаштування сервера"
-                    else -> "Сервер повернув HTTP $code"
+                    401, 403 -> localized.getString(R.string.error_regions_forbidden, code)
+                    else -> localized.getString(R.string.error_server_http, code)
                 }
                 Log.w(TAG, "Failed to load regions from $endpoint: HTTP $code")
                 _regionsSourceState.value = RegionsSourceState(
@@ -381,11 +407,12 @@ class BackendClient private constructor(context: Context) {
                 )
             } catch (e: Exception) {
                 Log.w(TAG, "Unable to reach $endpoint: ${e.message}")
+                val localized = AppLocaleHelper.wrapContext(appContext)
                 _regionsSourceState.value = RegionsSourceState(
                     isLoading = false,
                     isLiveFromApi = hasValidLiveCache(),
                     stateCount = _regionsTree.value.size,
-                    errorMessage = "Сервер недоступний"
+                    errorMessage = localized.getString(R.string.error_server_unavailable_short)
                 )
             }
 
@@ -393,62 +420,111 @@ class BackendClient private constructor(context: Context) {
         }
 
     suspend fun fetchCurrentAlertStatus(
-        region: SelectedRegionConfig = _selectedRegion.value
+        region: SelectedRegionConfig = _selectedRegion.value,
+        forceRefresh: Boolean = false
     ): Result<AlertEvent> = withContext(Dispatchers.IO) {
         if (region.isEmpty) {
-            AirAlertFirebaseMessagingService.updateCurrentAlertState(appContext, null)
+            AirAlertFirebaseMessagingService.clearAlertState(appContext)
             return@withContext Result.success(buildAllClearEvent(region))
         }
 
+        val localized = AppLocaleHelper.wrapContext(appContext)
         val baseUrl = _backendUrl.value.trim().trimEnd('/')
         if (baseUrl.isEmpty()) {
-            return@withContext Result.failure(IllegalStateException("Сервер тривог ще не налаштовано"))
+            return@withContext Result.failure(
+                IllegalStateException(localized.getString(R.string.error_server_not_configured))
+            )
         }
 
+        publishWearServerStatus(
+            WearServerStatus(
+                isAvailable = _wearServerStatus.value.isAvailable,
+                isRefreshing = true,
+                lastSyncMs = _wearServerStatus.value.lastSyncMs
+            )
+        )
+
         try {
+            val suffix = if (forceRefresh) "?refresh=true" else ""
             val (code, body) = executeGet(
-                endpoint = "$baseUrl/api/v1/alerts/${region.activeRegionId}",
+                endpoint = "$baseUrl/api/v1/alerts/${region.activeRegionId}$suffix",
                 authHeader = null
             )
             if (code !in 200..299 || body == null) {
-                return@withContext Result.failure(IllegalStateException("Сервер повернув HTTP $code"))
+                recordServerFailure()
+                return@withContext Result.failure(
+                    IllegalStateException(localized.getString(R.string.error_server_http, code))
+                )
             }
+            recordServerSuccess()
             val finalEvent = parseBackendAlertStatus(body, region)
-            syncAlertStateAndNotifyWatch(finalEvent)
-            return@withContext Result.success(finalEvent)
+            val aggregatedEvent = syncAlertStateAndNotifyWatch(finalEvent, region)
+            return@withContext Result.success(aggregatedEvent)
         } catch (e: Exception) {
             Log.w(TAG, "Error fetching active alert status: ${e.message}")
-            return@withContext Result.failure(IllegalStateException("Сервер недоступний"))
+            recordServerFailure()
+            return@withContext Result.failure(
+                IllegalStateException(localized.getString(R.string.error_server_unavailable_short))
+            )
         }
     }
 
-    private suspend fun syncAlertStateAndNotifyWatch(finalEvent: AlertEvent) {
+    private suspend fun publishWearServerStatus(status: WearServerStatus) {
+        _wearServerStatus.value = status
+        PhoneWearMessageSender(appContext).syncServerStatus(status)
+    }
+
+    private suspend fun recordServerSuccess() {
+        serverUnavailableSinceMs = null
+        if (serverOfflineNotified) {
+            serverOfflineNotified = false
+            PhoneAlertAlarmService.cancelServerOfflineNotification(appContext)
+        }
+        publishWearServerStatus(
+            WearServerStatus(
+                isAvailable = true,
+                isRefreshing = false,
+                lastSyncMs = System.currentTimeMillis()
+            )
+        )
+    }
+
+    private suspend fun recordServerFailure() {
+        val now = System.currentTimeMillis()
+        val firstFailure = serverUnavailableSinceMs ?: now.also { serverUnavailableSinceMs = it }
+        val offlineAlertEnabled = AppPreferencesRepository.getInstance(appContext)
+            .preferences.value.serverOfflineAlertEnabled
+        if (offlineAlertEnabled && !serverOfflineNotified && (now - firstFailure) >= SERVER_OFFLINE_ALERT_DELAY_MS) {
+            serverOfflineNotified = true
+            PhoneAlertAlarmService.showServerOfflineNotification(appContext)
+        }
+        publishWearServerStatus(
+            WearServerStatus(
+                isAvailable = false,
+                isRefreshing = false,
+                lastSyncMs = _wearServerStatus.value.lastSyncMs
+            )
+        )
+    }
+
+    private suspend fun syncAlertStateAndNotifyWatch(
+        finalEvent: AlertEvent,
+        region: SelectedRegionConfig
+    ): AlertEvent {
         if (AlertTransitionPolicy.isIgnoredAlarmType(finalEvent.alarmType) ||
             finalEvent.threatType == ThreatType.INFO
         ) {
-            return
+            return AirAlertFirebaseMessagingService.currentAlertState.value ?: finalEvent
         }
 
-        val previous = AirAlertFirebaseMessagingService.currentAlertState.value
-        val watchAction = AlertTransitionPolicy.evaluate(previous, finalEvent)
-
-        AirAlertFirebaseMessagingService.updateCurrentAlertState(appContext, finalEvent)
-        val wearSender = PhoneWearMessageSender(appContext)
-        when (watchAction) {
-            WatchAction.TRIGGER_ALARM -> {
-                PhoneAlertAlarmService.startAlert(appContext, finalEvent)
-                wearSender.sendAlertTrigger(finalEvent)
-            }
-            WatchAction.TRIGGER_CLEAR -> {
-                PhoneAlertAlarmService.showAllClear(appContext, finalEvent)
-                wearSender.sendAlertTrigger(finalEvent)
-            }
-            WatchAction.SYNC_PASSIVE -> {
-                PhoneAlertAlarmService.updateActiveNotificationIfRunning(appContext, finalEvent)
-                wearSender.syncAlertStatus(finalEvent)
-            }
-            WatchAction.NONE -> Unit
-        }
+        val (previous, aggregatedEvent) = AirAlertFirebaseMessagingService.replaceStateFromPoll(
+            context = appContext,
+            selectedRegion = region,
+            pollEvent = finalEvent
+        )
+        val watchAction = AlertTransitionPolicy.evaluate(previous, aggregatedEvent)
+        AirAlertFirebaseMessagingService.dispatchAlertAction(appContext, watchAction, aggregatedEvent)
+        return aggregatedEvent
     }
 
     private fun parseBackendAlertStatus(
@@ -667,6 +743,7 @@ class BackendClient private constructor(context: Context) {
         private const val KEY_SYNCED_FCM_TOPICS = "synced_fcm_topics"
         private const val KEY_TOPIC_SYNC_PENDING = "topic_sync_pending"
         private const val REGIONS_CACHE_FILE_NAME = "regions_cache.json"
+        private const val SERVER_OFFLINE_ALERT_DELAY_MS = 5L * 60L * 1000L
         const val REGIONS_CACHE_TTL_MS = 7L * 24L * 60L * 60L * 1000L
 
         fun isRegionsCacheFreshTimestamp(

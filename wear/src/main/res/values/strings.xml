@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Air Alert</string>
+
+    <string name="wear_setup_title">Set up on phone</string>
+    <string name="wear_setup_subtitle">Open the app</string>
+    <string name="wear_no_region_title">No region selected</string>
+    <string name="wear_no_region_subtitle">Select on phone</string>
+    <string name="wear_safe_title">No active alerts</string>
+    <string name="wear_missile_title">Missile threat</string>
+    <string name="wear_drone_title">Drone threat</string>
+    <string name="wear_artillery_title">Artillery threat</string>
+    <string name="wear_urban_title">Street fighting</string>
+    <string name="wear_chemical_title">Chemical hazard</string>
+    <string name="wear_nuclear_title">Radiation hazard</string>
+    <string name="wear_unknown_title">Danger alert</string>
+    <string name="wear_all_clear_title">All clear</string>
+    <string name="wear_refreshing_title">Updating status</string>
+    <string name="wear_test_vibration_title">Vibration test</string>
+    <string name="wear_test_vibration_subtitle">Test signal</string>
+    <string name="wear_server_unavailable_title">Server unavailable</string>
+    <string name="wear_server_unavailable_subtitle">Check your phone</string>
+
+    <string name="wear_action_close">Close</string>
+    <string name="wear_action_stop">Stop</string>
+    <string name="wear_action_retry">Retry</string>
+
+    <string name="wear_channel_alarm_name">Air Alert Emergency Alarms</string>
+    <string name="wear_channel_alarm_desc">High-priority full-screen vibration alarms for air raid alerts</string>
+    <string name="wear_channel_normal_name">Air Alert Alarms</string>
+    <string name="wear_channel_normal_desc">Vibration alarms respecting Do Not Disturb</string>
+</resources>

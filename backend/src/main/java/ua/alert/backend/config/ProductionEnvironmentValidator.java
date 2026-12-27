@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Locale;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Profile;
@@ -25,14 +26,48 @@ public class ProductionEnvironmentValidator {
     private final boolean signatureEnabled;
     private final String webhookPublicKeyPem;
     private final String firebaseCredentialsPath;
+    private final boolean emailEnabled;
+    private final String alertEmailTo;
+    private final String alertEmailSmtpHost;
+    private final String alertEmailSmtpUsername;
+    private final String alertEmailSmtpPassword;
 
+    public ProductionEnvironmentValidator(
+            String apiToken,
+            String webhookCallbackUrl,
+            boolean autoRegisterWebhook,
+            boolean signatureEnabled,
+            String webhookPublicKeyPem,
+            String firebaseCredentialsPath
+    ) {
+        this(
+                apiToken,
+                webhookCallbackUrl,
+                autoRegisterWebhook,
+                signatureEnabled,
+                webhookPublicKeyPem,
+                firebaseCredentialsPath,
+                false,
+                "",
+                "",
+                "",
+                ""
+        );
+    }
+
+    @Autowired
     public ProductionEnvironmentValidator(
             @Value("${ukrainealarm.api.token:}") String apiToken,
             @Value("${ukrainealarm.webhook.callback-url:}") String webhookCallbackUrl,
             @Value("${ukrainealarm.webhook.auto-register:false}") boolean autoRegisterWebhook,
             @Value("${ukrainealarm.webhook.signature.enabled:true}") boolean signatureEnabled,
             @Value("${ukrainealarm.webhook.signature.public-key-pem:}") String webhookPublicKeyPem,
-            @Value("${firebase.credentials-path:}") String firebaseCredentialsPath
+            @Value("${firebase.credentials-path:}") String firebaseCredentialsPath,
+            @Value("${airalert.email.enabled:false}") boolean emailEnabled,
+            @Value("${airalert.email.to:}") String alertEmailTo,
+            @Value("${airalert.email.smtp.host:smtp.gmail.com}") String alertEmailSmtpHost,
+            @Value("${airalert.email.smtp.username:}") String alertEmailSmtpUsername,
+            @Value("${airalert.email.smtp.password:}") String alertEmailSmtpPassword
     ) {
         this.apiToken = apiToken != null ? apiToken.trim() : "";
         this.webhookCallbackUrl = webhookCallbackUrl != null ? webhookCallbackUrl.trim() : "";
@@ -40,6 +75,11 @@ public class ProductionEnvironmentValidator {
         this.signatureEnabled = signatureEnabled;
         this.webhookPublicKeyPem = webhookPublicKeyPem != null ? webhookPublicKeyPem.trim() : "";
         this.firebaseCredentialsPath = firebaseCredentialsPath != null ? firebaseCredentialsPath.trim() : "";
+        this.emailEnabled = emailEnabled;
+        this.alertEmailTo = alertEmailTo != null ? alertEmailTo.trim() : "";
+        this.alertEmailSmtpHost = alertEmailSmtpHost != null ? alertEmailSmtpHost.trim() : "";
+        this.alertEmailSmtpUsername = alertEmailSmtpUsername != null ? alertEmailSmtpUsername.trim() : "";
+        this.alertEmailSmtpPassword = alertEmailSmtpPassword != null ? alertEmailSmtpPassword.trim() : "";
     }
 
     @PostConstruct
@@ -75,6 +115,21 @@ public class ProductionEnvironmentValidator {
             }
         }
 
+        if (emailEnabled) {
+            if (alertEmailTo.isEmpty() || looksLikePlaceholderEmail(alertEmailTo)) {
+                errors.add("ALERT_EMAIL_TO is missing or still uses a placeholder value");
+            }
+            if (alertEmailSmtpHost.isEmpty() || looksLikePlaceholder(alertEmailSmtpHost)) {
+                errors.add("ALERT_EMAIL_SMTP_HOST is missing or still uses a placeholder value");
+            }
+            if (alertEmailSmtpUsername.isEmpty() || looksLikePlaceholderEmail(alertEmailSmtpUsername)) {
+                errors.add("ALERT_EMAIL_SMTP_USERNAME is missing or still uses a placeholder value");
+            }
+            if (alertEmailSmtpPassword.isEmpty() || looksLikePlaceholder(alertEmailSmtpPassword)) {
+                errors.add("ALERT_EMAIL_SMTP_PASSWORD is missing or still uses a placeholder value");
+            }
+        }
+
         if (!errors.isEmpty()) {
             String message = "Backend startup aborted due to invalid/missing production .env configuration:\n - "
                     + String.join("\n - ", errors);
@@ -101,6 +156,13 @@ public class ProductionEnvironmentValidator {
     private static boolean looksLikePlaceholderPem(String value) {
         String normalized = value.trim().toLowerCase(Locale.ROOT);
         return normalized.contains("your_ukraine_alarm_public_key")
+                || normalized.contains("your_");
+    }
+
+    private static boolean looksLikePlaceholderEmail(String value) {
+        String normalized = value.trim().toLowerCase(Locale.ROOT);
+        return normalized.contains("example.com")
+                || normalized.contains("your_email")
                 || normalized.contains("your_");
     }
 }

@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Повітряна тривога</string>
+
+    <string name="wear_setup_title">Налаштуйте на телефоні</string>
+    <string name="wear_setup_subtitle">Відкрийте застосунок</string>
+    <string name="wear_no_region_title">Регіон не обрано</string>
+    <string name="wear_no_region_subtitle">Оберіть на телефоні</string>
+    <string name="wear_safe_title">Тривоги немає</string>
+    <string name="wear_missile_title">Ракетна небезпека</string>
+    <string name="wear_drone_title">Дронова небезпека</string>
+    <string name="wear_artillery_title">Загроза артобстрілу</string>
+    <string name="wear_urban_title">Вуличні бої</string>
+    <string name="wear_chemical_title">Хімічна небезпека</string>
+    <string name="wear_nuclear_title">Радіаційна небезпека</string>
+    <string name="wear_unknown_title">Небезпека</string>
+    <string name="wear_all_clear_title">Відбій тривоги</string>
+    <string name="wear_refreshing_title">Оновлення статусу</string>
+    <string name="wear_test_vibration_title">Перевірка вібрації</string>
+    <string name="wear_test_vibration_subtitle">Тестовий сигнал</string>
+    <string name="wear_server_unavailable_title">Сервер недоступний</string>
+    <string name="wear_server_unavailable_subtitle">Перевірте телефон</string>
+
+    <string name="wear_action_close">Закрити</string>
+    <string name="wear_action_stop">Зупинити</string>
+    <string name="wear_action_retry">Повторити</string>
+
+    <string name="wear_channel_alarm_name">Екстрені тривоги</string>
+    <string name="wear_channel_alarm_desc">Повноекранні вібраційні сповіщення поверх режиму «Не турбувати»</string>
+    <string name="wear_channel_normal_name">Сповіщення про тривоги</string>
+    <string name="wear_channel_normal_desc">Вібраційні сповіщення з урахуванням режиму «Не турбувати»</string>
+</resources>

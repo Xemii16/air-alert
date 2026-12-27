@@ -5,6 +5,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -13,6 +14,7 @@ import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import ua.alert.backend.model.WebHookMessageModel;
+import ua.alert.backend.service.AdminAlertEmailService;
 import ua.alert.backend.service.AlertStateService;
 import ua.alert.backend.service.AlertStateService.RegionAlertSnapshot;
 import ua.alert.backend.service.FcmPushService;
@@ -30,6 +32,7 @@ public class WebhookController {
     private final FcmPushService fcmPushService;
     private final WebhookSignatureVerifier signatureVerifier;
     private final ObjectMapper objectMapper;
+    private final AdminAlertEmailService adminAlertEmailService;
 
     public WebhookController(
             RegionHierarchyService hierarchyService,
@@ -38,11 +41,24 @@ public class WebhookController {
             WebhookSignatureVerifier signatureVerifier,
             ObjectMapper objectMapper
     ) {
+        this(hierarchyService, alertStateService, fcmPushService, signatureVerifier, objectMapper, null);
+    }
+
+    @Autowired
+    public WebhookController(
+            RegionHierarchyService hierarchyService,
+            AlertStateService alertStateService,
+            FcmPushService fcmPushService,
+            WebhookSignatureVerifier signatureVerifier,
+            ObjectMapper objectMapper,
+            AdminAlertEmailService adminAlertEmailService
+    ) {
         this.hierarchyService = hierarchyService;
         this.alertStateService = alertStateService;
         this.fcmPushService = fcmPushService;
         this.signatureVerifier = signatureVerifier;
         this.objectMapper = objectMapper;
+        this.adminAlertEmailService = adminAlertEmailService;
     }
 
     /**
@@ -68,6 +84,14 @@ public class WebhookController {
         try {
             payload = objectMapper.readValue(rawBodyBytes, WebHookMessageModel.class);
         } catch (Exception e) {
+            if (adminAlertEmailService != null) {
+                adminAlertEmailService.notifyFailure(
+                        "webhook_invalid_json",
+                        "Invalid JSON in verified UkraineAlarm webhook",
+                        "Signature verification passed, but webhook payload could not be parsed as WebHookMessageModel.",
+                        e
+                );
+            }
             return ResponseEntity.badRequest().body(Map.of("error", "Invalid JSON webhook payload"));
         }
 

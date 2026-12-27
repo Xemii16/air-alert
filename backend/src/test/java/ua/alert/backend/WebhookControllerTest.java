@@ -25,6 +25,7 @@ import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -36,13 +37,18 @@ import org.springframework.core.io.ClassPathResource;
 import org.springframework.core.io.DefaultResourceLoader;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.mail.SimpleMailMessage;
 import org.springframework.mock.env.MockEnvironment;
 import org.springframework.test.web.servlet.MockMvc;
 import ua.alert.backend.client.UkraineAlarmApiClient;
 import ua.alert.backend.config.ProductionEnvironmentValidator;
 import ua.alert.backend.controller.MobileApiController;
 import ua.alert.backend.model.ActiveAlertLevelDto;
+import ua.alert.backend.model.AlertDto;
+import ua.alert.backend.model.AlertRegionModel;
 import ua.alert.backend.model.RegionsViewModel;
+import ua.alert.backend.model.WebHookMessageModel;
+import ua.alert.backend.service.AdminAlertEmailService;
 import ua.alert.backend.service.AlertStateService;
 import ua.alert.backend.service.FcmPushService;
 import ua.alert.backend.service.RegionHierarchyService;
@@ -111,15 +117,20 @@ class WebhookControllerTest {
                 .andExpect(jsonPath("$.alertType").value("AIR"))
                 .andExpect(jsonPath("$.activeAlertLevels.length()").value(3));
 
-        // Exact selected region status checks: oblast 14 is RED while unrelated/exact child 669 is not inherited
+        // Lineage status checks: oblast 14 is RED so child 669 inherits RED, while unrelated Kyiv city 31 is false
         Map<String, Object> pollStateAfterActivate = mobileApiController.getAlertStatus("14").getBody();
         assertNotNull(pollStateAfterActivate);
         assertEquals(true, pollStateAfterActivate.get("isActive"));
         assertEquals("RED", pollStateAfterActivate.get("dangerLevel"));
 
-        Map<String, Object> pollChildExact = mobileApiController.getAlertStatus("669").getBody();
-        assertNotNull(pollChildExact);
-        assertEquals(false, pollChildExact.get("isActive"));
+        Map<String, Object> pollChildInherited = mobileApiController.getAlertStatus("669").getBody();
+        assertNotNull(pollChildInherited);
+        assertEquals(true, pollChildInherited.get("isActive"));
+        assertEquals("RED", pollChildInherited.get("dangerLevel"));
+
+        Map<String, Object> pollUnrelated = mobileApiController.getAlertStatus("31").getBody();
+        assertNotNull(pollUnrelated);
+        assertEquals(false, pollUnrelated.get("isActive"));
 
         // 2. Partial DEACTIVATE removes "Missile threat", leaving Yellow + one Red
         String partialDeactivateJson = """
@@ -579,5 +590,240 @@ class WebhookControllerTest {
             Files.deleteIfExists(tempDir.resolve("regions-cache.json.tmp"));
             Files.deleteIfExists(tempDir);
         }
+    }
+
+    @Test
+    void testParentDistrictAlertInheritsToCommunityAndRestReconciliationClearsStaleAlert() throws Exception {
+        AtomicReference<String> apiResponse = new AtomicReference<>("""
+                [
+                  {
+                    "regionId": "669",
+                    "regionName": "Ірпінська територіальна громада",
+                    "activeAlerts": [
+                      {
+                        "regionId": "64",
+                        "type": "AIR",
+                        "alertLevel": "Red",
+                        "reason": "Missile threat",
+                        "lastUpdate": "2026-12-21T17:00:00Z"
+                      }
+                    ]
+                  }
+                ]
+                """);
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/api/v3/alerts/669", exchange -> {
+            byte[] body = apiResponse.get().getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, body.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(body);
+            }
+        });
+        server.start();
+        String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
+
+        try {
+            UkraineAlarmApiClient apiClient = new UkraineAlarmApiClient(baseUrl, "real-token-123", "", false);
+            RegionHierarchyService hierarchy = new RegionHierarchyService(apiClient);
+            hierarchy.initDefaultHierarchy();
+            AlertStateService stateService = new AlertStateService(hierarchy);
+            MobileApiController controller = new MobileApiController(hierarchy, stateService, apiClient, null);
+
+            // 1. REST poll on community 669 returns alert owned by parent district 64 -> stored under 64 (not orphaned under 669)
+            AlertDto parentDto = new AlertDto("64", "AIR", "2026-12-21T17:00:00Z", null);
+            parentDto.setAlertLevel("Red");
+            parentDto.setReason("Missile threat");
+            AlertRegionModel restModel = new AlertRegionModel();
+            restModel.setRegionId("669");
+            restModel.setActiveAlerts(List.of(parentDto));
+            stateService.applyRestApiAlerts("669", List.of(restModel));
+
+            assertTrue(stateService.getAggregatedSnapshotForLineage("669", "Ірпінь").isActive());
+            assertFalse(stateService.getAggregatedSnapshotForLineage("62", "Білоцерківський район").isActive());
+            assertFalse(stateService.getSnapshotForRegion("669", "Ірпінь").isActive());
+            assertTrue(stateService.getSnapshotForRegion("64", "Бучанський район").isActive());
+
+            // 2. DEACTIVATE webhook on owning district 64 clears community 669 completely (no stale ghost alert)
+            WebHookMessageModel deactivateDistrict = new WebHookMessageModel();
+            deactivateDistrict.setRegionId("64");
+            deactivateDistrict.setStatus("DEACTIVATE");
+            deactivateDistrict.setAlarmType("AIR");
+            deactivateDistrict.setActiveAlertLevels(List.of());
+            stateService.applyWebhookSnapshot(deactivateDistrict, "Бучанський район");
+
+            assertFalse(stateService.getAggregatedSnapshotForLineage("669", "Ірпінь").isActive());
+
+            // 3. Stale active alert in RAM is cleared when API returns [] on force-refresh reconciliation
+            WebHookMessageModel staleActivate = new WebHookMessageModel();
+            staleActivate.setRegionId("64");
+            staleActivate.setStatus("Activate");
+            staleActivate.setAlarmType("AIR");
+            staleActivate.setActiveAlertLevels(List.of(new ActiveAlertLevelDto("Red", "Stale threat", "")));
+            stateService.applyWebhookSnapshot(staleActivate, "Бучанський район");
+            assertTrue(stateService.getAggregatedSnapshotForLineage("669", "Ірпінь").isActive());
+
+            apiResponse.set("[]");
+            Map<String, Object> reconciled = controller.getAlertStatus("669", true).getBody();
+            assertNotNull(reconciled);
+            assertEquals(false, reconciled.get("isActive"));
+            assertFalse(stateService.getSnapshotForRegion("64", "Бучанський район").isActive());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void testAdminAlertEmailServiceCooldownAndFailureIntegrations() throws Exception {
+        AtomicReference<Instant> nowRef = new AtomicReference<>(Instant.parse("2026-12-21T20:00:00Z"));
+        Clock mutableClock = new Clock() {
+            @Override
+            public ZoneOffset getZone() {
+                return ZoneOffset.UTC;
+            }
+
+            @Override
+            public Clock withZone(java.time.ZoneId zone) {
+                return this;
+            }
+
+            @Override
+            public Instant instant() {
+                return nowRef.get();
+            }
+        };
+
+        AtomicInteger smtpCalls = new AtomicInteger(0);
+        AdminAlertEmailService emailService = new AdminAlertEmailService(
+                true,
+                "alerts-bot@gmail.com",
+                "admin@gmail.com",
+                "[Air Alert Test]",
+                Duration.ofMinutes(15),
+                "smtp.gmail.com",
+                587,
+                "alerts-bot@gmail.com",
+                "app-password-secret",
+                true,
+                false,
+                mutableClock,
+                false
+        ) {
+            @Override
+            protected void dispatchMessage(SimpleMailMessage message) {
+                smtpCalls.incrementAndGet();
+            }
+        };
+
+        // 1. Cooldown suppresses duplicates and reports suppressed count on the next alert
+        assertTrue(emailService.notifyFailure("fcm_send_failed", "FCM failed", "First failure", new RuntimeException("boom")));
+        assertFalse(emailService.notifyFailure("fcm_send_failed", "FCM failed", "Duplicate 1", null));
+        assertFalse(emailService.notifyFailure("fcm_send_failed", "FCM failed", "Duplicate 2", null));
+        assertEquals(1, smtpCalls.get());
+
+        nowRef.set(nowRef.get().plus(Duration.ofMinutes(16)));
+        assertTrue(emailService.notifyFailure("fcm_send_failed", "FCM failed", "After cooldown", null));
+        assertEquals(2, smtpCalls.get());
+        assertTrue(emailService.getDispatchedAlertsLog().get(1).body().contains("Suppressed duplicates since last alert: 2"));
+
+        // 2. FcmPushService alerts admin email when all retries fail
+        nowRef.set(nowRef.get().plus(Duration.ofMinutes(16)));
+        FcmPushService failingFcm = new FcmPushService(true, emailService) {
+            @Override
+            protected String sendFcmMessage(Message message) {
+                throw new IllegalStateException("FCM unavailable");
+            }
+
+            @Override
+            protected void sleepBackoff(long delayMs) {
+                // Skip waiting in unit test
+            }
+        };
+        AlertStateService.RegionAlertSnapshot snapshot = new AlertStateService.RegionAlertSnapshot(
+                "31",
+                "м. Київ",
+                true,
+                "RED",
+                "AIR",
+                List.of(new ActiveAlertLevelDto("Red", "Missile threat", ""))
+        );
+        assertEquals(0, failingFcm.sendAlertPush(snapshot, null));
+        assertEquals(3, smtpCalls.get());
+
+        // 3. UkraineAlarmApiClient alerts admin email on 401 Unauthorized
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            exchange.sendResponseHeaders(401, 0);
+            exchange.getResponseBody().close();
+        });
+        server.start();
+        try {
+            UkraineAlarmApiClient authClient = new UkraineAlarmApiClient(
+                    "http://127.0.0.1:" + server.getAddress().getPort(),
+                    "bad-token",
+                    "",
+                    false,
+                    null,
+                    mutableClock,
+                    emailService
+            );
+            assertNull(authClient.fetchRegions());
+            assertTrue(authClient.isAuthRejected());
+            assertEquals(4, smtpCalls.get());
+            assertEquals("ukrainealarm_auth_rejected", emailService.getDispatchedAlertsLog().get(3).alertKey());
+        } finally {
+            server.stop(0);
+        }
+
+        // 4. ProductionEnvironmentValidator validates SMTP fields only when ALERT_EMAIL_ENABLED=true
+        Path tempCreds = Files.createTempFile("firebase-email-test", ".json");
+        try {
+            Files.writeString(tempCreds, "{}");
+            ProductionEnvironmentValidator badEmailValidator = new ProductionEnvironmentValidator(
+                    "real-token-123",
+                    "https://alerts.my-real-host.org/api/v1/webhook/ukrainealarm",
+                    true,
+                    true,
+                    "-----BEGIN PUBLIC KEY----- MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8A -----END PUBLIC KEY-----",
+                    tempCreds.toAbsolutePath().toString(),
+                    true,
+                    "your_email@domain.com",
+                    "smtp.gmail.com",
+                    "your_email@domain.com",
+                    "your_smtp_app_password"
+            );
+            IllegalStateException ex = assertThrows(IllegalStateException.class, badEmailValidator::validate);
+            assertTrue(ex.getMessage().contains("ALERT_EMAIL_TO"));
+            assertTrue(ex.getMessage().contains("ALERT_EMAIL_SMTP_USERNAME"));
+            assertTrue(ex.getMessage().contains("ALERT_EMAIL_SMTP_PASSWORD"));
+
+            ProductionEnvironmentValidator disabledEmailValidator = new ProductionEnvironmentValidator(
+                    "real-token-123",
+                    "https://alerts.my-real-host.org/api/v1/webhook/ukrainealarm",
+                    true,
+                    true,
+                    "-----BEGIN PUBLIC KEY----- MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8A -----END PUBLIC KEY-----",
+                    tempCreds.toAbsolutePath().toString(),
+                    false,
+                    "",
+                    "",
+                    "",
+                    ""
+            );
+            disabledEmailValidator.validate();
+        } finally {
+            Files.deleteIfExists(tempCreds);
+        }
+
+        // 5. ALERT_EMAIL_TEST_ENDPOINT_ENABLED controls POST /api/v1/test/email availability
+        MobileApiController disabledTestEndpoint = new MobileApiController(null, null, null, null, emailService, false);
+        assertEquals(403, disabledTestEndpoint.sendTestAlertEmail().getStatusCode().value());
+
+        MobileApiController enabledTestEndpoint = new MobileApiController(null, null, null, null, emailService, true);
+        ResponseEntity<Map<String, Object>> testResp = enabledTestEndpoint.sendTestAlertEmail();
+        assertEquals(200, testResp.getStatusCode().value());
+        assertNotNull(testResp.getBody());
+        assertEquals(true, testResp.getBody().get("sent"));
+        assertEquals(5, smtpCalls.get());
     }
 }

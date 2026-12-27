@@ -10,11 +10,15 @@ import com.google.android.gms.wearable.MessageEvent
 import com.google.android.gms.wearable.WearableListenerService
 import kotlinx.coroutines.runBlocking
 import ua.alert.shared.AlertEvent
+import ua.alert.shared.AlertPreferences
 import ua.alert.shared.AlertTransitionPolicy
+import ua.alert.shared.AppLanguage
 import ua.alert.shared.ProtocolConstants
 import ua.alert.shared.SelectedRegionConfig
 import ua.alert.shared.ThreatType
+import ua.alert.shared.WearServerStatus
 import ua.alert.wear.data.AlertHistoryManager
+import ua.alert.wear.data.WearStateStore
 import ua.alert.wear.sensor.WearOffBodyDetector
 
 class WearAlertListenerService : WearableListenerService() {
@@ -22,6 +26,7 @@ class WearAlertListenerService : WearableListenerService() {
     override fun onMessageReceived(messageEvent: MessageEvent) {
         super.onMessageReceived(messageEvent)
         Log.d(TAG, "onMessageReceived: path=${messageEvent.path}")
+        val store = WearStateStore.getInstance(applicationContext)
 
         when (messageEvent.path) {
             ProtocolConstants.PATH_TRIGGER_ALERT -> {
@@ -36,32 +41,54 @@ class WearAlertListenerService : WearableListenerService() {
 
             ProtocolConstants.PATH_SYNC_SCHEDULE -> {
                 val jsonStr = String(messageEvent.data, Charsets.UTF_8)
-                val prefs = getSharedPreferences("wear_schedule_prefs", Context.MODE_PRIVATE)
+                val prefs = getSharedPreferences(WearStateStore.PREFS_NAME, Context.MODE_PRIVATE)
                 prefs.edit().putString("synced_schedule_json", jsonStr).apply()
-                Log.d(TAG, "Synced schedule saved locally: $jsonStr")
             }
 
             ProtocolConstants.PATH_SYNC_REGION -> {
                 val jsonStr = String(messageEvent.data, Charsets.UTF_8)
-                val prefs = getSharedPreferences("wear_schedule_prefs", Context.MODE_PRIVATE)
-                prefs.edit()
-                    .putString("synced_region_json", jsonStr)
-                    .putBoolean("is_phone_configured", true)
-                    .apply()
                 val synced = SelectedRegionConfig.fromJson(jsonStr)
+                store.setSelectedRegion(synced)
                 if (synced.isEmpty) {
                     Log.i(TAG, "Synced region cleared on phone; stopping alarm & clearing watch alert state.")
                     AlertAlarmService.stopFromPhone(applicationContext)
                     AlertAlarmService.clearPassiveStatus()
                 }
-                Log.d(TAG, "Synced region saved locally: $jsonStr")
             }
 
             ProtocolConstants.PATH_SYNC_SETUP -> {
                 val configured = String(messageEvent.data, Charsets.UTF_8).trim().toBooleanStrictOrNull() ?: false
-                val prefs = getSharedPreferences("wear_schedule_prefs", Context.MODE_PRIVATE)
-                prefs.edit().putBoolean("is_phone_configured", configured).apply()
-                Log.d(TAG, "Synced phone setup state: $configured")
+                store.setPhoneConfigured(configured)
+            }
+
+            ProtocolConstants.PATH_SYNC_PREFERENCES -> {
+                val jsonStr = String(messageEvent.data, Charsets.UTF_8)
+                store.setPreferences(AlertPreferences.fromJson(jsonStr))
+            }
+
+            ProtocolConstants.PATH_SYNC_LANGUAGE -> {
+                val code = String(messageEvent.data, Charsets.UTF_8)
+                store.setLanguage(AppLanguage.fromCode(code))
+            }
+
+            ProtocolConstants.PATH_SYNC_SERVER_STATUS -> {
+                val jsonStr = String(messageEvent.data, Charsets.UTF_8)
+                store.setServerStatus(WearServerStatus.fromJson(jsonStr))
+            }
+
+            ProtocolConstants.PATH_TEST_VIBRATION -> {
+                val jsonStr = String(messageEvent.data, Charsets.UTF_8)
+                if (jsonStr.isNotBlank()) {
+                    store.setPreferences(AlertPreferences.fromJson(jsonStr))
+                }
+                val intent = Intent(this, AlertAlarmService::class.java).apply {
+                    action = AlertAlarmService.ACTION_START_TEST_VIBRATION
+                }
+                startForegroundService(intent)
+            }
+
+            ProtocolConstants.PATH_STOP_TEST_VIBRATION -> {
+                AlertAlarmService.stopTestVibrationFromWatch(applicationContext, notifyPhone = false)
             }
 
             ProtocolConstants.PATH_SYNC_STATUS -> {
@@ -73,22 +100,38 @@ class WearAlertListenerService : WearableListenerService() {
 
     override fun onDataChanged(dataEvents: DataEventBuffer) {
         super.onDataChanged(dataEvents)
+        val store = WearStateStore.getInstance(applicationContext)
+
         for (dataEvent in dataEvents) {
             if (dataEvent.type != DataEvent.TYPE_CHANGED) continue
             val path = dataEvent.dataItem.uri.path ?: continue
-            if (path == ProtocolConstants.PATH_DATA_ALERT) {
-                val dataMap = DataMapItem.fromDataItem(dataEvent.dataItem).dataMap
-                val jsonStr = dataMap.getString(KEY_ALERT_JSON) ?: continue
-                val actionType = dataMap.getString(KEY_ACTION_TYPE) ?: ACTION_TYPE_STATUS
-                val updatedAt = dataMap.getLong(KEY_UPDATED_AT, 0L)
-                Log.d(TAG, "onDataChanged fallback received: actionType=$actionType, updatedAt=$updatedAt")
+            val dataMap = DataMapItem.fromDataItem(dataEvent.dataItem).dataMap
 
-                val isFreshTrigger = actionType == ACTION_TYPE_TRIGGER &&
-                    (System.currentTimeMillis() - updatedAt) <= MAX_DATA_TRIGGER_AGE_MS
-                if (isFreshTrigger) {
-                    processTriggerPayload(jsonStr, checkFreshTimestampMs = updatedAt)
-                } else {
-                    updatePassiveStatusFromJson(jsonStr)
+            when (path) {
+                ProtocolConstants.PATH_DATA_ALERT -> {
+                    val jsonStr = dataMap.getString(KEY_ALERT_JSON) ?: continue
+                    val actionType = dataMap.getString(KEY_ACTION_TYPE) ?: ACTION_TYPE_STATUS
+                    val updatedAt = dataMap.getLong(KEY_UPDATED_AT, 0L)
+                    Log.d(TAG, "onDataChanged alert fallback: actionType=$actionType, updatedAt=$updatedAt")
+
+                    val isFreshTrigger = actionType == ACTION_TYPE_TRIGGER &&
+                        (System.currentTimeMillis() - updatedAt) <= MAX_DATA_TRIGGER_AGE_MS
+                    if (isFreshTrigger) {
+                        processTriggerPayload(jsonStr, checkFreshTimestampMs = updatedAt)
+                    } else {
+                        updatePassiveStatusFromJson(jsonStr)
+                    }
+                }
+                ProtocolConstants.PATH_DATA_STATE -> {
+                    dataMap.getString(KEY_PREFERENCES_JSON)?.let {
+                        store.setPreferences(AlertPreferences.fromJson(it))
+                    }
+                    dataMap.getString(KEY_LANGUAGE_CODE)?.let {
+                        store.setLanguage(AppLanguage.fromCode(it))
+                    }
+                    dataMap.getString(KEY_SERVER_STATUS_JSON)?.let {
+                        store.setServerStatus(WearServerStatus.fromJson(it))
+                    }
                 }
             }
         }
@@ -104,10 +147,17 @@ class WearAlertListenerService : WearableListenerService() {
             }
 
             if (isEventAlreadyHandled(event.id)) {
-                Log.d(TAG, "Skipping duplicate alert delivery for eventId=${event.id} (DataClient/MessageClient dedup)")
+                Log.d(TAG, "Skipping duplicate alert delivery for eventId=${event.id}")
                 return
             }
             markEventHandled(event.id)
+
+            val store = WearStateStore.getInstance(applicationContext)
+            if (!store.preferences.value.watchShowAlerts) {
+                Log.i(TAG, "watchShowAlerts disabled; updating passive status only")
+                AlertAlarmService.updatePassiveStatus(event)
+                return
+            }
 
             val isOnWrist = runBlocking {
                 WearOffBodyDetector(applicationContext).isWatchOnWrist()
@@ -148,8 +198,7 @@ class WearAlertListenerService : WearableListenerService() {
                 return
             }
             markEventHandled(event.id)
-            val prefs = getSharedPreferences("wear_schedule_prefs", Context.MODE_PRIVATE)
-            prefs.edit().putBoolean("is_phone_configured", true).apply()
+            WearStateStore.getInstance(applicationContext).setPhoneConfigured(true)
             AlertAlarmService.updatePassiveStatus(event)
         } catch (e: Exception) {
             Log.e(TAG, "Failed to parse passive alert status: $jsonStr", e)
@@ -175,6 +224,9 @@ class WearAlertListenerService : WearableListenerService() {
         private const val KEY_ALERT_JSON = "alert_json"
         private const val KEY_ACTION_TYPE = "action_type"
         private const val KEY_UPDATED_AT = "updated_at"
+        private const val KEY_PREFERENCES_JSON = "preferences_json"
+        private const val KEY_LANGUAGE_CODE = "language_code"
+        private const val KEY_SERVER_STATUS_JSON = "server_status_json"
         private const val ACTION_TYPE_TRIGGER = "trigger"
         private const val ACTION_TYPE_STATUS = "status"
         private const val MAX_DATA_TRIGGER_AGE_MS = 180_000L

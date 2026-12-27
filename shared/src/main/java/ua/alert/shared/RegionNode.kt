@@ -88,7 +88,7 @@ data class SelectedRegionConfig(
         }
 
     fun allSubscribedIds(): List<String> =
-        if (isEmpty || activeRegionId.isBlank()) emptyList() else listOf(activeRegionId)
+        if (isEmpty) emptyList() else resolvedPath().map { it.regionId }.filter { it.isNotBlank() }.distinct()
 
     fun toJson(): String {
         val obj = JSONObject()

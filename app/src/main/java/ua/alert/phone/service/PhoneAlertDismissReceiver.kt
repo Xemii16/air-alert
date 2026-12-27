@@ -9,6 +9,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import ua.alert.phone.data.AppPreferencesRepository
 
 class PhoneAlertDismissReceiver : BroadcastReceiver() {
 
@@ -16,8 +17,11 @@ class PhoneAlertDismissReceiver : BroadcastReceiver() {
         if (intent?.action != ACTION_DISMISS_ALERT) return
 
         val appContext = context.applicationContext
-        Log.i(TAG, "Phone alert notification dismissed; stopping phone & watch vibration")
+        Log.i(TAG, "Phone alert notification dismissed; stopping phone vibration")
         PhoneAlertAlarmService.stopFromPhoneDismiss(appContext)
+
+        val syncDismiss = AppPreferencesRepository.getInstance(appContext).preferences.value.watchSyncDismiss
+        if (!syncDismiss) return
 
         val pendingResult = goAsync()
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {

@@ -13,15 +13,25 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import ua.alert.shared.AlertEvent
+import ua.alert.shared.AppLanguage
 import ua.alert.shared.ThreatType
+import ua.alert.wear.data.WearStateStore
+import ua.alert.wear.i18n.WearLocaleHelper
 import ua.alert.wear.service.AlertAlarmService
 
 class FullScreenAlertActivity : ComponentActivity() {
 
+    private var initialLanguage: AppLanguage = AppLanguage.UK
     private var latestIntent by mutableStateOf<Intent?>(null)
     private var dismissHandled = false
+
+    override fun attachBaseContext(newBase: Context) {
+        initialLanguage = WearLocaleHelper.readSavedLanguage(newBase)
+        super.attachBaseContext(WearLocaleHelper.wrapContext(newBase, initialLanguage))
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -32,11 +42,20 @@ class FullScreenAlertActivity : ComponentActivity() {
         setupFullScreenWakeUp()
 
         onBackPressedDispatcher.addCallback(this) {
-            dismissAlertAndFinish()
+            dismissCurrentAndFinish()
         }
 
         setContent {
+            val stateStore = remember { WearStateStore.getInstance(applicationContext) }
+            val currentLang by stateStore.language.collectAsState()
             val currentAlert by AlertAlarmService.activeAlert.collectAsState()
+            val isTestingVibration by stateStore.isTestingVibration.collectAsState()
+
+            LaunchedEffect(currentLang) {
+                if (currentLang != initialLanguage) {
+                    recreate()
+                }
+            }
 
             LaunchedEffect(Unit) {
                 AlertAlarmService.closeFullScreenSignal.collect {
@@ -45,6 +64,18 @@ class FullScreenAlertActivity : ComponentActivity() {
                         finishAndRemoveTask()
                     }
                 }
+            }
+
+            val testIntentFlag = latestIntent?.getBooleanExtra(AlertAlarmService.EXTRA_TEST_VIBRATION, false) == true
+            if (isTestingVibration || testIntentFlag) {
+                WearTestVibrationScreen(
+                    onStop = {
+                        dismissHandled = true
+                        AlertAlarmService.stopTestVibrationFromWatch(this, notifyPhone = true)
+                        if (!isFinishing) finishAndRemoveTask()
+                    }
+                )
+                return@setContent
             }
 
             val fallbackEvent = latestIntent?.getStringExtra(AlertAlarmService.EXTRA_ALERT_JSON)?.let {
@@ -82,12 +113,29 @@ class FullScreenAlertActivity : ComponentActivity() {
 
     override fun onDestroy() {
         isActive = false
-        // Ensure system swipe-to-dismiss or back gesture stops repeating alarm vibration immediately.
         if (isFinishing && !dismissHandled) {
             dismissHandled = true
-            AlertAlarmService.dismissNotificationFromWatch(this)
+            val isTest = latestIntent?.getBooleanExtra(AlertAlarmService.EXTRA_TEST_VIBRATION, false) == true
+            if (isTest) {
+                AlertAlarmService.stopTestVibrationFromWatch(this, notifyPhone = true)
+            } else {
+                AlertAlarmService.dismissNotificationFromWatch(this)
+            }
         }
         super.onDestroy()
+    }
+
+    private fun dismissCurrentAndFinish() {
+        val isTest = latestIntent?.getBooleanExtra(AlertAlarmService.EXTRA_TEST_VIBRATION, false) == true
+        if (isTest) {
+            if (!dismissHandled) {
+                dismissHandled = true
+                AlertAlarmService.stopTestVibrationFromWatch(this, notifyPhone = true)
+            }
+            if (!isFinishing) finishAndRemoveTask()
+        } else {
+            dismissAlertAndFinish()
+        }
     }
 
     private fun dismissAlertAndFinish() {

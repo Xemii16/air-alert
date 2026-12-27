@@ -6,7 +6,11 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -22,6 +26,7 @@ import ua.alert.backend.model.RegionsViewModel;
 import ua.alert.backend.model.TestWebhookRequest;
 import ua.alert.backend.model.WebHookMessageModel;
 import ua.alert.backend.model.WebHookModel;
+import ua.alert.backend.service.AdminAlertEmailService;
 import ua.alert.backend.service.AlertStateService;
 import ua.alert.backend.service.AlertStateService.RegionAlertSnapshot;
 import ua.alert.backend.service.RegionHierarchyService;
@@ -31,11 +36,15 @@ import ua.alert.backend.service.RegionHierarchyService;
 public class MobileApiController {
 
     private static final Duration ALERT_REST_FALLBACK_COOLDOWN = Duration.ofMinutes(3);
+    private static final Duration MANUAL_REFRESH_REST_COOLDOWN = Duration.ofSeconds(30);
+    private static final Duration RECENT_WEBHOOK_GRACE = Duration.ofMinutes(2);
 
     private final RegionHierarchyService hierarchyService;
     private final AlertStateService alertStateService;
     private final UkraineAlarmApiClient apiClient;
     private final WebhookController webhookController;
+    private final AdminAlertEmailService adminAlertEmailService;
+    private final boolean testEmailEndpointEnabled;
     private final ConcurrentHashMap<String, Instant> lastAlertRestPollByRegion = new ConcurrentHashMap<>();
 
     public MobileApiController(
@@ -44,10 +53,34 @@ public class MobileApiController {
             UkraineAlarmApiClient apiClient,
             WebhookController webhookController
     ) {
+        this(hierarchyService, alertStateService, apiClient, webhookController, null, false);
+    }
+
+    public MobileApiController(
+            RegionHierarchyService hierarchyService,
+            AlertStateService alertStateService,
+            UkraineAlarmApiClient apiClient,
+            WebhookController webhookController,
+            AdminAlertEmailService adminAlertEmailService
+    ) {
+        this(hierarchyService, alertStateService, apiClient, webhookController, adminAlertEmailService, false);
+    }
+
+    @Autowired
+    public MobileApiController(
+            RegionHierarchyService hierarchyService,
+            AlertStateService alertStateService,
+            UkraineAlarmApiClient apiClient,
+            WebhookController webhookController,
+            AdminAlertEmailService adminAlertEmailService,
+            @Value("${airalert.email.test-endpoint-enabled:false}") boolean testEmailEndpointEnabled
+    ) {
         this.hierarchyService = hierarchyService;
         this.alertStateService = alertStateService;
         this.apiClient = apiClient;
         this.webhookController = webhookController;
+        this.adminAlertEmailService = adminAlertEmailService;
+        this.testEmailEndpointEnabled = testEmailEndpointEnabled;
     }
 
     @GetMapping("/ping")
@@ -65,6 +98,7 @@ public class MobileApiController {
         response.put("ukraineAlarmAuthRejected", apiClient.isAuthRejected());
         response.put("ukraineAlarmRateLimited", apiClient.isRateLimited());
         response.put("regionsLiveFromApi", hierarchyService.isLiveFromApi());
+        response.put("emailAlertsEnabled", adminAlertEmailService != null && adminAlertEmailService.isEnabled());
         if (hierarchyService.getLastSyncedAt() != null) {
             response.put("regionsCachedAt", hierarchyService.getLastSyncedAt().toString());
         }
@@ -94,17 +128,24 @@ public class MobileApiController {
         return builder.body(hierarchyService.getRegionsTree());
     }
 
-    @GetMapping("/alerts/{regionId}")
-    public ResponseEntity<Map<String, Object>> getAlertStatus(@PathVariable String regionId) {
-        String regionName = hierarchyService.getRegionName(regionId, null);
-        RegionAlertSnapshot snapshot = alertStateService.getSnapshotForRegion(regionId, regionName);
+    public ResponseEntity<Map<String, Object>> getAlertStatus(String regionId) {
+        return getAlertStatus(regionId, false);
+    }
 
-        if (!snapshot.isActive() && apiClient.canMakeRequest() && shouldPollRestFallback(regionId)) {
+    @GetMapping("/alerts/{regionId}")
+    public ResponseEntity<Map<String, Object>> getAlertStatus(
+            @PathVariable String regionId,
+            @org.springframework.web.bind.annotation.RequestParam(name = "refresh", defaultValue = "false") boolean refresh
+    ) {
+        String regionName = hierarchyService.getRegionName(regionId, null);
+        RegionAlertSnapshot snapshot = alertStateService.getAggregatedSnapshotForLineage(regionId, regionName);
+
+        if (apiClient.canMakeRequest() && shouldPollRestReconciliation(regionId, refresh)) {
             lastAlertRestPollByRegion.put(regionId, Instant.now());
-            List<AlertRegionModel> live = apiClient.fetchAlertsForRegion(regionId);
-            if (!live.isEmpty()) {
-                alertStateService.applyRestApiAlerts(regionId, live);
-                snapshot = alertStateService.getSnapshotForRegion(regionId, regionName);
+            Optional<List<AlertRegionModel>> live = apiClient.fetchAlertsForRegionResult(regionId);
+            if (live.isPresent()) {
+                alertStateService.applyRestApiAlerts(regionId, live.get());
+                snapshot = alertStateService.getAggregatedSnapshotForLineage(regionId, regionName);
             }
         }
 
@@ -164,11 +205,41 @@ public class MobileApiController {
         return webhookController.processValidatedPayload(simulated);
     }
 
-    private boolean shouldPollRestFallback(String regionId) {
-        Instant lastPoll = lastAlertRestPollByRegion.get(regionId);
-        if (lastPoll == null) {
-            return true;
+    @PostMapping("/test/email")
+    public ResponseEntity<Map<String, Object>> sendTestAlertEmail() {
+        if (!testEmailEndpointEnabled) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                    .body(Map.of("error", "Test email endpoint is disabled"));
         }
-        return Duration.between(lastPoll, Instant.now()).compareTo(ALERT_REST_FALLBACK_COOLDOWN) >= 0;
+        if (adminAlertEmailService == null || !adminAlertEmailService.isEnabled()) {
+            return ResponseEntity.status(HttpStatus.BAD_REQUEST)
+                    .body(Map.of(
+                            "sent", false,
+                            "error", "Email alerts are disabled or incomplete. Set ALERT_EMAIL_ENABLED=true and SMTP vars in backend.env."
+                    ));
+        }
+        try {
+            adminAlertEmailService.sendTestEmail();
+            return ResponseEntity.ok(Map.of("sent", true));
+        } catch (Exception e) {
+            return ResponseEntity.status(HttpStatus.BAD_GATEWAY)
+                    .body(Map.of("sent", false, "error", e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName()));
+        }
+    }
+
+    private boolean shouldPollRestReconciliation(String regionId, boolean forceRefresh) {
+        Instant now = Instant.now();
+        Instant lastPoll = lastAlertRestPollByRegion.get(regionId);
+        Duration minPollCooldown = forceRefresh ? MANUAL_REFRESH_REST_COOLDOWN : ALERT_REST_FALLBACK_COOLDOWN;
+        if (lastPoll != null && Duration.between(lastPoll, now).compareTo(minPollCooldown) < 0) {
+            return false;
+        }
+        if (!forceRefresh) {
+            Instant lastWebhook = alertStateService.getLatestWebhookTimeForLineage(regionId);
+            if (lastWebhook != null && Duration.between(lastWebhook, now).compareTo(RECENT_WEBHOOK_GRACE) < 0) {
+                return false;
+            }
+        }
+        return true;
     }
 }

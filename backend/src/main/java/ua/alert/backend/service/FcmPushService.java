@@ -35,25 +35,32 @@ public class FcmPushService {
 
     private final String credentialsPath;
     private final ObjectMapper objectMapper;
+    private final AdminAlertEmailService adminAlertEmailService;
     private volatile boolean firebaseInitialized = false;
     private final List<Map<String, String>> dispatchedPayloadsLog = new CopyOnWriteArrayList<>();
 
     public FcmPushService(String credentialsPath) {
-        this(credentialsPath, new ObjectMapper());
+        this(credentialsPath, new ObjectMapper(), null);
     }
 
     protected FcmPushService(boolean firebaseInitializedForTest) {
-        this("", new ObjectMapper());
+        this(firebaseInitializedForTest, null);
+    }
+
+    protected FcmPushService(boolean firebaseInitializedForTest, AdminAlertEmailService adminAlertEmailService) {
+        this("", new ObjectMapper(), adminAlertEmailService);
         this.firebaseInitialized = firebaseInitializedForTest;
     }
 
     @Autowired
     public FcmPushService(
             @Value("${firebase.credentials-path:}") String credentialsPath,
-            ObjectMapper objectMapper
+            ObjectMapper objectMapper,
+            AdminAlertEmailService adminAlertEmailService
     ) {
         this.credentialsPath = credentialsPath != null ? credentialsPath.trim() : "";
         this.objectMapper = objectMapper;
+        this.adminAlertEmailService = adminAlertEmailService;
     }
 
     @PostConstruct
@@ -90,6 +97,13 @@ public class FcmPushService {
             }
         } catch (Exception e) {
             log.warn("Could not initialize Firebase Admin SDK: {}. Running in dry-run log mode.", e.getMessage());
+            notifyEmail(
+                    "fcm_init_failed",
+                    "Firebase Admin SDK initialization failed",
+                    "Backend fell back to FCM dry-run mode because Firebase Admin SDK failed to initialize from '"
+                            + credentialsPath + "'.",
+                    e
+            );
         }
     }
 
@@ -154,6 +168,17 @@ public class FcmPushService {
                         || code == MessagingErrorCode.QUOTA_EXCEEDED;
                 if (!transientError || attempt >= maxAttempts) {
                     log.error("Failed to send FCM message to topic {} (code={}, attempt {}/{})", topic, code, attempt, maxAttempts, e);
+                    notifyEmail(
+                            "fcm_send_failed",
+                            "FCM push send failed for " + topic,
+                            "Topic: " + topic
+                                    + "\nRegion: " + data.get("regionName") + " (" + data.get("regionId") + ")"
+                                    + "\nDanger level: " + data.get("dangerLevel")
+                                    + "\nAlert type: " + data.get("alertType")
+                                    + "\nFCM error code: " + code
+                                    + "\nAttempt: " + attempt + "/" + maxAttempts,
+                            e
+                    );
                     break;
                 }
                 long delayMs = retryDelaysMs[attempt - 1];
@@ -167,6 +192,16 @@ public class FcmPushService {
             } catch (Exception e) {
                 if (attempt >= maxAttempts) {
                     log.error("Failed to send FCM message to topic {} after {} attempts", topic, maxAttempts, e);
+                    notifyEmail(
+                            "fcm_send_failed",
+                            "FCM push send failed for " + topic,
+                            "Topic: " + topic
+                                    + "\nRegion: " + data.get("regionName") + " (" + data.get("regionId") + ")"
+                                    + "\nDanger level: " + data.get("dangerLevel")
+                                    + "\nAlert type: " + data.get("alertType")
+                                    + "\nAttempt: " + attempt + "/" + maxAttempts,
+                            e
+                    );
                     break;
                 }
                 long delayMs = retryDelaysMs[attempt - 1];
@@ -189,6 +224,12 @@ public class FcmPushService {
 
     protected void sleepBackoff(long delayMs) throws InterruptedException {
         Thread.sleep(delayMs);
+    }
+
+    private void notifyEmail(String key, String title, String details, Throwable cause) {
+        if (adminAlertEmailService != null) {
+            adminAlertEmailService.notifyFailure(key, title, details, cause);
+        }
     }
 
     private String serializeActiveLevelsCapped(List<ActiveAlertLevelDto> levels) {

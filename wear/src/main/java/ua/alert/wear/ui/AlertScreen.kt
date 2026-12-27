@@ -16,6 +16,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -28,18 +29,25 @@ import androidx.wear.compose.material3.Text
 import androidx.wear.compose.material3.TimeText
 import ua.alert.shared.AlertEvent
 import ua.alert.shared.DangerLevel
+import ua.alert.wear.i18n.wearThreatTitle
 import ua.alert.wear.ui.theme.AirAlertWearTheme
+import ua.alert.wear.ui.theme.WearEmblemShape
 import ua.alert.wear.ui.theme.WearExpressivePolygonBadge
 import ua.alert.wear.ui.theme.WearIcons
 import ua.alert.wear.ui.theme.rememberWearAlertPalette
 
+/**
+ * Wear OS v2 Screens 04 (Red / Missile) & 05 (Yellow / Drone).
+ */
 @Composable
 fun AlertScreen(
     alert: AlertEvent,
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
     val palette = rememberWearAlertPalette(alert.dangerLevel)
     val isLargeWatch = LocalConfiguration.current.screenWidthDp >= 225
+    val isRed = alert.dangerLevel == DangerLevel.RED
 
     AirAlertWearTheme {
         AppScaffold(timeText = { TimeText() }) {
@@ -72,32 +80,24 @@ fun AlertScreen(
                             verticalArrangement = Arrangement.Center
                         ) {
                             WearExpressivePolygonBadge(
-                                vertices = if (alert.dangerLevel == DangerLevel.RED) 10 else 8,
+                                shape = if (isRed) WearEmblemShape.SOFT_BURST else WearEmblemShape.COOKIE_9,
                                 color = palette.badgeColor,
-                                modifier = Modifier.size(if (isLargeWatch) 48.dp else 40.dp)
+                                modifier = Modifier.size(if (isLargeWatch) 62.dp else 52.dp)
                             ) {
                                 Icon(
-                                    imageVector = if (alert.dangerLevel == DangerLevel.YELLOW) {
-                                        WearIcons.Warning
-                                    } else {
-                                        WearIcons.AlertActive
-                                    },
+                                    imageVector = if (isRed) WearIcons.RocketLaunch else WearIcons.Drone2,
                                     contentDescription = null,
                                     tint = palette.onBadge,
-                                    modifier = Modifier.size(if (isLargeWatch) 24.dp else 20.dp)
+                                    modifier = Modifier.size(if (isLargeWatch) 28.dp else 24.dp)
                                 )
                             }
 
                             Spacer(modifier = Modifier.height(6.dp))
 
                             Text(
-                                text = wearDangerLevelTitle(alert.dangerLevel),
-                                style = if (isLargeWatch) {
-                                    MaterialTheme.typography.titleMedium
-                                } else {
-                                    MaterialTheme.typography.titleSmall
-                                },
-                                fontWeight = FontWeight.Bold,
+                                text = wearThreatTitle(context, alert),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Medium,
                                 color = palette.titleColor,
                                 textAlign = TextAlign.Center,
                                 maxLines = 1,
@@ -109,7 +109,7 @@ fun AlertScreen(
                             Text(
                                 text = alert.region,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = Color.White,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,

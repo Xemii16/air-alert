@@ -7,6 +7,7 @@ import java.time.Instant;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -32,6 +33,7 @@ import org.springframework.web.client.RestClient;
 import ua.alert.backend.model.AlertRegionModel;
 import ua.alert.backend.model.RegionsViewModel;
 import ua.alert.backend.model.WebHookModel;
+import ua.alert.backend.service.AdminAlertEmailService;
 
 @Component
 public class UkraineAlarmApiClient {
@@ -49,6 +51,7 @@ public class UkraineAlarmApiClient {
     private final boolean autoRegisterWebhook;
     private final Environment environment;
     private final Clock clock;
+    private final AdminAlertEmailService adminAlertEmailService;
     private final AtomicBoolean authRejected = new AtomicBoolean(false);
     private volatile Instant rateLimitedUntil = Instant.EPOCH;
     private final ScheduledExecutorService retryScheduler = Executors.newSingleThreadScheduledExecutor(r -> {
@@ -63,7 +66,7 @@ public class UkraineAlarmApiClient {
             String callbackUrl,
             boolean autoRegisterWebhook
     ) {
-        this(baseUrl, apiToken, callbackUrl, autoRegisterWebhook, null, Clock.systemUTC());
+        this(baseUrl, apiToken, callbackUrl, autoRegisterWebhook, null, Clock.systemUTC(), null);
     }
 
     @Autowired
@@ -72,9 +75,10 @@ public class UkraineAlarmApiClient {
             @Value("${ukrainealarm.api.token:}") String apiToken,
             @Value("${ukrainealarm.webhook.callback-url:}") String callbackUrl,
             @Value("${ukrainealarm.webhook.auto-register:false}") boolean autoRegisterWebhook,
-            Environment environment
+            Environment environment,
+            AdminAlertEmailService adminAlertEmailService
     ) {
-        this(baseUrl, apiToken, callbackUrl, autoRegisterWebhook, environment, Clock.systemUTC());
+        this(baseUrl, apiToken, callbackUrl, autoRegisterWebhook, environment, Clock.systemUTC(), adminAlertEmailService);
     }
 
     public UkraineAlarmApiClient(
@@ -85,11 +89,24 @@ public class UkraineAlarmApiClient {
             Environment environment,
             Clock clock
     ) {
+        this(baseUrl, apiToken, callbackUrl, autoRegisterWebhook, environment, clock, null);
+    }
+
+    public UkraineAlarmApiClient(
+            String baseUrl,
+            String apiToken,
+            String callbackUrl,
+            boolean autoRegisterWebhook,
+            Environment environment,
+            Clock clock,
+            AdminAlertEmailService adminAlertEmailService
+    ) {
         this.apiToken = apiToken != null ? apiToken.trim() : "";
         this.callbackUrl = callbackUrl != null ? callbackUrl.trim() : "";
         this.autoRegisterWebhook = autoRegisterWebhook;
         this.environment = environment;
         this.clock = clock != null ? clock : Clock.systemUTC();
+        this.adminAlertEmailService = adminAlertEmailService;
         SimpleClientHttpRequestFactory requestFactory = new SimpleClientHttpRequestFactory();
         requestFactory.setConnectTimeout(Duration.ofSeconds(5));
         requestFactory.setReadTimeout(Duration.ofSeconds(15));
@@ -140,13 +157,23 @@ public class UkraineAlarmApiClient {
         }
 
         boolean ok = registerWebhook(callbackUrl);
-        if (!ok && !authRejected.get() && attempt < maxAttempts) {
-            long delaySec = Math.max(15L, getRateLimitRemainingSeconds() + 2L);
-            retryScheduler.schedule(
-                    () -> attemptStartupWebhookRegistration(attempt + 1, maxAttempts),
-                    delaySec,
-                    TimeUnit.SECONDS
-            );
+        if (!ok && !authRejected.get()) {
+            if (attempt < maxAttempts) {
+                long delaySec = Math.max(15L, getRateLimitRemainingSeconds() + 2L);
+                retryScheduler.schedule(
+                        () -> attemptStartupWebhookRegistration(attempt + 1, maxAttempts),
+                        delaySec,
+                        TimeUnit.SECONDS
+                );
+            } else {
+                notifyEmail(
+                        "ukrainealarm_webhook_register_failed",
+                        "UkraineAlarm webhook registration failed",
+                        "Failed to register callback URL '" + callbackUrl + "' with api.ukrainealarm.com after "
+                                + maxAttempts + " startup attempts.",
+                        null
+                );
+            }
         }
     }
 
@@ -196,13 +223,14 @@ public class UkraineAlarmApiClient {
             return null;
         } catch (Exception e) {
             log.warn("Failed to fetch /api/v3/regions from api.ukrainealarm.com: {}", e.getMessage());
+            notifyEmail("ukrainealarm_api_error:GET /api/v3/regions", "UkraineAlarm API error (GET /api/v3/regions)", "Failed to fetch /api/v3/regions.", e);
             return null;
         }
     }
 
-    public List<AlertRegionModel> fetchAlertsForRegion(String regionId) {
+    public Optional<List<AlertRegionModel>> fetchAlertsForRegionResult(String regionId) {
         if (!canMakeRequest()) {
-            return Collections.emptyList();
+            return Optional.empty();
         }
         try {
             List<AlertRegionModel> result = restClient.get()
@@ -210,17 +238,22 @@ public class UkraineAlarmApiClient {
                     .header(HttpHeaders.AUTHORIZATION, apiToken)
                     .retrieve()
                     .body(new ParameterizedTypeReference<List<AlertRegionModel>>() {});
-            return result != null ? result : Collections.emptyList();
+            return Optional.of(result != null ? result : Collections.emptyList());
         } catch (HttpClientErrorException.Unauthorized | HttpClientErrorException.Forbidden e) {
             handleAuthError(e.getStatusCode().value(), "GET /api/v3/alerts/" + regionId);
-            return Collections.emptyList();
+            return Optional.empty();
         } catch (HttpClientErrorException.TooManyRequests e) {
             handleRateLimit(e, "GET /api/v3/alerts/" + regionId);
-            return Collections.emptyList();
+            return Optional.empty();
         } catch (Exception e) {
             log.warn("Failed to fetch /api/v3/alerts/{} from api.ukrainealarm.com: {}", regionId, e.getMessage());
-            return Collections.emptyList();
+            notifyEmail("ukrainealarm_api_error:GET /api/v3/alerts", "UkraineAlarm API error (GET /api/v3/alerts/" + regionId + ")", "Failed to fetch active alerts for regionId=" + regionId + ".", e);
+            return Optional.empty();
         }
+    }
+
+    public List<AlertRegionModel> fetchAlertsForRegion(String regionId) {
+        return fetchAlertsForRegionResult(regionId).orElse(Collections.emptyList());
     }
 
     public boolean registerWebhook(String targetWebhookUrl) {
@@ -252,6 +285,7 @@ public class UkraineAlarmApiClient {
             return false;
         } catch (Exception e) {
             log.warn("Failed to register webhook with api.ukrainealarm.com: {}", e.getMessage());
+            notifyEmail("ukrainealarm_api_error:POST /api/v3/webhook", "UkraineAlarm API error (POST /api/v3/webhook)", "Failed to register webhook URL: " + targetWebhookUrl, e);
             return false;
         }
     }
@@ -282,6 +316,7 @@ public class UkraineAlarmApiClient {
             return false;
         } catch (Exception e) {
             log.warn("Failed to update webhook with api.ukrainealarm.com: {}", e.getMessage());
+            notifyEmail("ukrainealarm_api_error:PATCH /api/v3/webhook", "UkraineAlarm API error (PATCH /api/v3/webhook)", "Failed to update webhook URL: " + targetWebhookUrl, e);
             return false;
         }
     }
@@ -308,6 +343,7 @@ public class UkraineAlarmApiClient {
             return false;
         } catch (Exception e) {
             log.warn("Failed to delete webhook from api.ukrainealarm.com: {}", e.getMessage());
+            notifyEmail("ukrainealarm_api_error:DELETE /api/v3/webhook", "UkraineAlarm API error (DELETE /api/v3/webhook)", "Failed to delete webhook URL: " + targetWebhookUrl, e);
             return false;
         }
     }
@@ -319,6 +355,19 @@ public class UkraineAlarmApiClient {
                     statusCode,
                     operation
             );
+            notifyEmail(
+                    "ukrainealarm_auth_rejected",
+                    "UkraineAlarm API authentication rejected (HTTP " + statusCode + ")",
+                    "Operation: " + operation
+                            + "\nOutbound UkraineAlarm API requests have been disabled until restart with a valid UKRAINE_ALARM_API_TOKEN.",
+                    null
+            );
+        }
+    }
+
+    private void notifyEmail(String key, String title, String details, Throwable cause) {
+        if (adminAlertEmailService != null) {
+            adminAlertEmailService.notifyFailure(key, title, details, cause);
         }
     }
 

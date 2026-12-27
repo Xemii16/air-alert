@@ -11,6 +11,7 @@ WorkingDirectory=/opt/air-alert
 Environment="SPRING_PROFILES_ACTIVE=production"
 EnvironmentFile=/etc/air-alert/backend.env
 ExecStart=/usr/bin/java -Xms128m -Xmx384m -XX:+UseSerialGC -XX:+ExitOnOutOfMemoryError -jar /opt/air-alert/air-alert-backend.jar
+ExecStopPost=-+/opt/air-alert/notify-failure.sh
 SuccessExitStatus=143
 Restart=always
 RestartSec=5

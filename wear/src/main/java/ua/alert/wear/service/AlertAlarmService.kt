@@ -16,8 +16,10 @@ import androidx.core.app.NotificationCompat
 import com.google.android.gms.wearable.Wearable
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -31,8 +33,12 @@ import ua.alert.shared.AlertEvent
 import ua.alert.shared.DangerLevel
 import ua.alert.shared.ProtocolConstants
 import ua.alert.shared.ThreatType
+import ua.alert.wear.R
 import ua.alert.wear.audio.AlertVibrator
 import ua.alert.wear.data.AlertHistoryManager
+import ua.alert.wear.data.WearStateStore
+import ua.alert.wear.i18n.WearLocaleHelper
+import ua.alert.wear.i18n.wearThreatTitle
 import ua.alert.wear.sensor.WearOffBodyDetector
 import ua.alert.wear.ui.FullScreenAlertActivity
 
@@ -42,12 +48,14 @@ class AlertAlarmService : Service() {
     private lateinit var vibrator: AlertVibrator
     private lateinit var historyManager: AlertHistoryManager
     private lateinit var offBodyDetector: WearOffBodyDetector
+    private lateinit var stateStore: WearStateStore
 
     private var wakeLock: PowerManager.WakeLock? = null
-    private var autoDismissJob: kotlinx.coroutines.Job? = null
+    private var autoDismissJob: Job? = null
+    private var vibrationStopJob: Job? = null
     private var offBodyObserverHandle: AutoCloseable? = null
     @Volatile
-    private var isSendingDismissToPhone: Boolean = false
+    private var isSendingSyncToPhone: Boolean = false
 
     override fun onCreate() {
         super.onCreate()
@@ -55,7 +63,8 @@ class AlertAlarmService : Service() {
         vibrator = AlertVibrator(this)
         historyManager = AlertHistoryManager.getInstance(this)
         offBodyDetector = WearOffBodyDetector(this)
-        createNotificationChannel()
+        stateStore = WearStateStore.getInstance(this)
+        createNotificationChannels()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -72,6 +81,7 @@ class AlertAlarmService : Service() {
                 }
             }
             ACTION_ALL_CLEAR -> {
+                val localized = WearLocaleHelper.wrapContext(this)
                 val eventJson = intent.getStringExtra(EXTRA_ALERT_JSON)
                 val event = if (eventJson != null) {
                     AlertEvent.fromJson(eventJson)
@@ -79,12 +89,19 @@ class AlertAlarmService : Service() {
                     AlertEvent(
                         threatType = ThreatType.ALL_CLEAR,
                         dangerLevel = DangerLevel.GREEN,
-                        region = _activeAlert.value?.region ?: "Україна",
-                        title = "Відбій тривоги",
+                        region = _activeAlert.value?.region.orEmpty(),
+                        title = localized.getString(R.string.wear_all_clear_title),
                         isActive = false
                     )
                 }
                 handleAllClear(event)
+            }
+            ACTION_START_TEST_VIBRATION -> {
+                handleStartTestVibration()
+            }
+            ACTION_STOP_TEST_VIBRATION -> {
+                val notifyPhone = intent.getBooleanExtra(EXTRA_NOTIFY_PHONE, false)
+                handleStopTestVibration(notifyPhone)
             }
             ACTION_DISMISS_FROM_USER -> {
                 handleUserDismiss()
@@ -98,68 +115,116 @@ class AlertAlarmService : Service() {
     }
 
     private fun handleStartAlert(event: AlertEvent) {
-        Log.i(TAG, "Starting active alert (hard vibration only): ${event.title} [Danger: ${event.dangerLevel}]")
+        val prefs = stateStore.preferences.value
+        Log.i(TAG, "Starting active alert: ${event.title} [Danger=${event.dangerLevel}, intensity=${prefs.vibrationIntensity}, duration=${prefs.vibrationDuration}]")
+        autoDismissJob?.cancel()
+        vibrationStopJob?.cancel()
+        stateStore.setTestingVibration(false)
         _activeAlert.value = event
         _isRinging.value = true
 
         historyManager.addAlert(event)
         acquireWakeLock()
 
-        // 1. Start Hard Repeating Vibration (no sound)
-        vibrator.startRepeatingAlarm()
+        vibrator.startRepeatingAlarm(
+            intensity = prefs.vibrationIntensity,
+            bypassDnd = prefs.bypassDnd
+        )
+        val durationSec = prefs.vibrationDuration.seconds
+        if (durationSec > 0) {
+            vibrationStopJob = serviceScope.launch {
+                delay(durationSec * 1000L)
+                vibrator.stop()
+                _isRinging.value = false
+            }
+        }
 
-        // 2. Start Foreground Service with Full-Screen Intent Notification
-        val notification = buildAlarmNotification(event)
-        startForegroundWithSpecialUse(notification)
+        createNotificationChannels()
+        startForegroundWithSpecialUse(buildAlarmNotification(event, prefs.bypassDnd))
         startOffBodyObservation()
 
-        // 3. Launch Full-Screen Activity directly (best effort; fullScreenIntent handles fallback)
-        try {
-            val activityIntent = Intent(this, FullScreenAlertActivity::class.java).apply {
-                putExtra(EXTRA_ALERT_JSON, event.toJson())
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            }
-            startActivity(activityIntent)
-        } catch (e: Exception) {
-            Log.w(TAG, "Direct activity launch blocked (relying on fullScreenIntent): ${e.message}")
-        }
+        launchFullScreenActivity(eventJson = event.toJson(), isTestVibration = false)
     }
 
     private fun handleAllClear(event: AlertEvent) {
+        val prefs = stateStore.preferences.value
         Log.i(TAG, "Handling All Clear: ${event.title}")
+        vibrationStopJob?.cancel()
+        stateStore.setTestingVibration(false)
         _activeAlert.value = event
         _isRinging.value = false
 
         historyManager.addAlert(event)
         acquireWakeLock()
 
-        // Stop continuous alarm vibration and play All Clear confirmation pulse
         vibrator.stop()
-        vibrator.playAllClearPulse()
+        vibrator.playAllClearPulse(
+            intensity = prefs.vibrationIntensity,
+            bypassDnd = prefs.bypassDnd
+        )
 
-        // Update / start foreground notification to All Clear
-        val notification = buildAllClearNotification(event)
-        startForegroundWithSpecialUse(notification)
+        createNotificationChannels()
+        startForegroundWithSpecialUse(buildAllClearNotification(event, prefs.bypassDnd))
         startOffBodyObservation()
 
-        // Launch / update Full-Screen Activity to All Clear state
+        launchFullScreenActivity(eventJson = event.toJson(), isTestVibration = false)
+
+        autoDismissJob?.cancel()
+        autoDismissJob = serviceScope.launch {
+            delay(15_000L)
+            dismissForegroundAndNotification()
+            _closeFullScreenSignal.tryEmit(Unit)
+            stopSelf()
+        }
+    }
+
+    private fun handleStartTestVibration() {
+        val prefs = stateStore.preferences.value
+        Log.i(TAG, "Starting watch test vibration (intensity=${prefs.vibrationIntensity})")
+        autoDismissJob?.cancel()
+        vibrationStopJob?.cancel()
+        _isRinging.value = false
+        stateStore.setTestingVibration(true)
+        acquireWakeLock()
+
+        vibrator.startTestVibration(prefs.vibrationIntensity)
+        createNotificationChannels()
+        startForegroundWithSpecialUse(buildTestVibrationNotification())
+        launchFullScreenActivity(eventJson = null, isTestVibration = true)
+    }
+
+    private fun handleStopTestVibration(notifyPhone: Boolean) {
+        Log.i(TAG, "Stopping watch test vibration (notifyPhone=$notifyPhone)")
+        stateStore.setTestingVibration(false)
+        vibrator.stop()
+        dismissForegroundAndNotification()
+        _closeFullScreenSignal.tryEmit(Unit)
+
+        if (notifyPhone) {
+            isSendingSyncToPhone = true
+            serviceScope.launch {
+                try {
+                    sendMessageToPhone(ProtocolConstants.PATH_STOP_TEST_VIBRATION)
+                } finally {
+                    isSendingSyncToPhone = false
+                    stopSelf()
+                }
+            }
+        } else {
+            stopSelf()
+        }
+    }
+
+    private fun launchFullScreenActivity(eventJson: String?, isTestVibration: Boolean) {
         try {
             val activityIntent = Intent(this, FullScreenAlertActivity::class.java).apply {
-                putExtra(EXTRA_ALERT_JSON, event.toJson())
+                if (eventJson != null) putExtra(EXTRA_ALERT_JSON, eventJson)
+                putExtra(EXTRA_TEST_VIBRATION, isTestVibration)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             }
             startActivity(activityIntent)
         } catch (e: Exception) {
-            Log.w(TAG, "Direct all-clear activity launch blocked (relying on fullScreenIntent): ${e.message}")
-        }
-
-        // Cancel any previous auto-clear timer and start a fresh one
-        autoDismissJob?.cancel()
-        autoDismissJob = serviceScope.launch {
-            kotlinx.coroutines.delay(15000)
-            dismissForegroundAndNotification()
-            _closeFullScreenSignal.tryEmit(Unit)
-            stopSelf()
+            Log.w(TAG, "Direct activity launch blocked (relying on fullScreenIntent): ${e.message}")
         }
     }
 
@@ -183,39 +248,53 @@ class AlertAlarmService : Service() {
     }
 
     private fun handleUserDismiss() {
-        Log.i(TAG, "User discarded alert notification from watch UI")
+        val syncDismiss = stateStore.preferences.value.watchSyncDismiss
+        Log.i(TAG, "User discarded alert from watch UI (syncDismiss=$syncDismiss)")
         autoDismissJob?.cancel()
+        vibrationStopJob?.cancel()
         _isRinging.value = false
+        stateStore.setTestingVibration(false)
         vibrator.stop()
         stopOffBodyObservation()
         dismissForegroundAndNotification()
         _closeFullScreenSignal.tryEmit(Unit)
 
-        // Send dismissal sync back to phone, then stop service cleanly
-        isSendingDismissToPhone = true
-        serviceScope.launch {
-            try {
-                withTimeoutOrNull(2_000L) {
-                    val nodeClient = Wearable.getNodeClient(applicationContext)
-                    val messageClient = Wearable.getMessageClient(applicationContext)
-                    val nodes = nodeClient.connectedNodes.await()
-                    for (node in nodes) {
-                        messageClient.sendMessage(node.id, ProtocolConstants.PATH_DISMISS_ALERT, ByteArray(0)).await()
-                    }
+        if (syncDismiss) {
+            isSendingSyncToPhone = true
+            serviceScope.launch {
+                try {
+                    sendMessageToPhone(ProtocolConstants.PATH_DISMISS_ALERT)
+                } finally {
+                    isSendingSyncToPhone = false
+                    stopSelf()
                 }
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed to send dismiss sync to phone", e)
-            } finally {
-                isSendingDismissToPhone = false
-                stopSelf()
             }
+        } else {
+            stopSelf()
+        }
+    }
+
+    private suspend fun sendMessageToPhone(path: String) {
+        try {
+            withTimeoutOrNull(2_000L) {
+                val nodeClient = Wearable.getNodeClient(applicationContext)
+                val messageClient = Wearable.getMessageClient(applicationContext)
+                val nodes = nodeClient.connectedNodes.await()
+                for (node in nodes) {
+                    messageClient.sendMessage(node.id, path, ByteArray(0)).await()
+                }
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to send $path to phone", e)
         }
     }
 
     private fun handleStopFromPhone() {
         Log.i(TAG, "Stop command received from phone companion")
         autoDismissJob?.cancel()
+        vibrationStopJob?.cancel()
         _isRinging.value = false
+        stateStore.setTestingVibration(false)
         vibrator.stop()
         stopOffBodyObservation()
         dismissForegroundAndNotification()
@@ -232,7 +311,7 @@ class AlertAlarmService : Service() {
                 "AirAlertWear:ScreenWakeLock"
             ).apply {
                 setReferenceCounted(false)
-                acquire(10 * 60 * 1000L) // 10 minutes safety timeout
+                acquire(10 * 60 * 1000L)
             }
         }
     }
@@ -248,25 +327,44 @@ class AlertAlarmService : Service() {
         wakeLock = null
     }
 
-    private fun createNotificationChannel() {
+    private fun createNotificationChannels() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                "Air Alert Emergency Alarms",
+            val localized = WearLocaleHelper.wrapContext(this)
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+
+            val alarmChannel = NotificationChannel(
+                CHANNEL_ID_ALARM,
+                localized.getString(R.string.wear_channel_alarm_name),
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
-                description = "High priority full-screen vibration alarms for air raid alerts"
+                description = localized.getString(R.string.wear_channel_alarm_desc)
                 setBypassDnd(true)
                 lockscreenVisibility = Notification.VISIBILITY_PUBLIC
                 setSound(null, null)
                 enableVibration(true)
             }
-            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            nm.createNotificationChannel(channel)
+
+            val normalChannel = NotificationChannel(
+                CHANNEL_ID_NORMAL,
+                localized.getString(R.string.wear_channel_normal_name),
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = localized.getString(R.string.wear_channel_normal_desc)
+                setBypassDnd(false)
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                setSound(null, null)
+                enableVibration(true)
+            }
+
+            nm.createNotificationChannel(alarmChannel)
+            nm.createNotificationChannel(normalChannel)
         }
     }
 
-    private fun buildAlarmNotification(event: AlertEvent): Notification {
+    private fun buildAlarmNotification(event: AlertEvent, bypassDnd: Boolean): Notification {
+        val localized = WearLocaleHelper.wrapContext(this)
+        val channelId = if (bypassDnd) CHANNEL_ID_ALARM else CHANNEL_ID_NORMAL
+
         val fullScreenIntent = Intent(this, FullScreenAlertActivity::class.java).apply {
             putExtra(EXTRA_ALERT_JSON, event.toJson())
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
@@ -288,11 +386,7 @@ class AlertAlarmService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val levelTitle = when (event.dangerLevel) {
-            DangerLevel.YELLOW -> "Жовтий рівень"
-            DangerLevel.RED -> "Червоний рівень"
-            DangerLevel.GREEN -> event.title
-        }
+        val levelTitle = wearThreatTitle(localized, event)
         val reasons = event.displayReasons()
         val contentSummary = if (reasons.isNotEmpty()) {
             "${event.region} • ${reasons.joinToString(", ")}"
@@ -300,7 +394,7 @@ class AlertAlarmService : Service() {
             event.region
         }
 
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        return NotificationCompat.Builder(this, channelId)
             .setSmallIcon(android.R.drawable.ic_dialog_alert)
             .setContentTitle(levelTitle)
             .setContentText(contentSummary)
@@ -311,11 +405,18 @@ class AlertAlarmService : Service() {
             .setFullScreenIntent(pendingIntent, true)
             .setOngoing(true)
             .setDeleteIntent(dismissPendingIntent)
-            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Вимкнути", dismissPendingIntent)
+            .addAction(
+                android.R.drawable.ic_menu_close_clear_cancel,
+                localized.getString(R.string.wear_action_close),
+                dismissPendingIntent
+            )
             .build()
     }
 
-    private fun buildAllClearNotification(event: AlertEvent): Notification {
+    private fun buildAllClearNotification(event: AlertEvent, bypassDnd: Boolean): Notification {
+        val localized = WearLocaleHelper.wrapContext(this)
+        val channelId = if (bypassDnd) CHANNEL_ID_ALARM else CHANNEL_ID_NORMAL
+
         val fullScreenIntent = Intent(this, FullScreenAlertActivity::class.java).apply {
             putExtra(EXTRA_ALERT_JSON, event.toJson())
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
@@ -337,9 +438,9 @@ class AlertAlarmService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        return NotificationCompat.Builder(this, channelId)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setContentTitle("Відбій тривоги")
+            .setContentTitle(localized.getString(R.string.wear_all_clear_title))
             .setContentText(event.region)
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setCategory(NotificationCompat.CATEGORY_ALARM)
@@ -350,12 +451,53 @@ class AlertAlarmService : Service() {
             .build()
     }
 
+    private fun buildTestVibrationNotification(): Notification {
+        val localized = WearLocaleHelper.wrapContext(this)
+        val fullScreenIntent = Intent(this, FullScreenAlertActivity::class.java).apply {
+            putExtra(EXTRA_TEST_VIBRATION, true)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            this,
+            4,
+            fullScreenIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val stopIntent = Intent(this, AlertAlarmService::class.java).apply {
+            action = ACTION_STOP_TEST_VIBRATION
+            putExtra(EXTRA_NOTIFY_PHONE, true)
+        }
+        val stopPendingIntent = PendingIntent.getService(
+            this,
+            5,
+            stopIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        return NotificationCompat.Builder(this, CHANNEL_ID_ALARM)
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle(localized.getString(R.string.wear_test_vibration_title))
+            .setContentText(localized.getString(R.string.wear_test_vibration_subtitle))
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setFullScreenIntent(pendingIntent, true)
+            .setOngoing(true)
+            .addAction(
+                android.R.drawable.ic_menu_close_clear_cancel,
+                localized.getString(R.string.wear_action_stop),
+                stopPendingIntent
+            )
+            .build()
+    }
+
     private fun startOffBodyObservation() {
         stopOffBodyObservation()
         offBodyObserverHandle = offBodyDetector.observeWhileActive { isOnWrist ->
             if (!isOnWrist) {
-                Log.i(TAG, "Watch removed from wrist during active alert; stopping vibration & dismissing notification")
+                Log.i(TAG, "Watch removed from wrist during active alert; stopping vibration")
                 autoDismissJob?.cancel()
+                vibrationStopJob?.cancel()
                 _isRinging.value = false
                 vibrator.stop()
                 dismissForegroundAndNotification()
@@ -376,10 +518,11 @@ class AlertAlarmService : Service() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         _isRinging.value = false
+        stateStore.setTestingVibration(false)
         vibrator.stop()
         stopOffBodyObservation()
         dismissForegroundAndNotification()
-        if (!isSendingDismissToPhone) {
+        if (!isSendingSyncToPhone) {
             stopSelf()
         }
         super.onTaskRemoved(rootIntent)
@@ -396,15 +539,20 @@ class AlertAlarmService : Service() {
 
     companion object {
         private const val TAG = "AlertAlarmService"
-        const val CHANNEL_ID = "air_alert_alarm_channel_v2"
+        const val CHANNEL_ID_ALARM = "air_alert_alarm_channel_v2"
+        const val CHANNEL_ID_NORMAL = "air_alert_normal_channel_v2"
         const val NOTIFICATION_ID = 1001
 
         const val ACTION_START_ALERT = "ua.alert.wear.START_ALERT"
         const val ACTION_ALL_CLEAR = "ua.alert.wear.ALL_CLEAR"
+        const val ACTION_START_TEST_VIBRATION = "ua.alert.wear.START_TEST_VIBRATION"
+        const val ACTION_STOP_TEST_VIBRATION = "ua.alert.wear.STOP_TEST_VIBRATION"
         const val ACTION_DISMISS_FROM_USER = "ua.alert.wear.DISMISS_USER"
         const val ACTION_STOP_FROM_PHONE = "ua.alert.wear.STOP_PHONE"
 
         const val EXTRA_ALERT_JSON = "extra_alert_json"
+        const val EXTRA_TEST_VIBRATION = "extra_test_vibration"
+        const val EXTRA_NOTIFY_PHONE = "extra_notify_phone"
 
         @Volatile
         var instance: AlertAlarmService? = null
@@ -431,7 +579,6 @@ class AlertAlarmService : Service() {
         fun stopRingingFromWatch(context: Context) {
             val appContext = context.applicationContext
             _isRinging.value = false
-            // Cancel system HAL vibration synchronously even if the service is not currently running or unbound.
             AlertVibrator(appContext).stop()
             val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             nm.cancel(NOTIFICATION_ID)
@@ -448,10 +595,39 @@ class AlertAlarmService : Service() {
             stopRingingFromWatch(context)
         }
 
+        fun stopTestVibrationFromWatch(context: Context, notifyPhone: Boolean = true) {
+            val appContext = context.applicationContext
+            WearStateStore.getInstance(appContext).setTestingVibration(false)
+            AlertVibrator(appContext).stop()
+            val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.cancel(NOTIFICATION_ID)
+            _closeFullScreenSignal.tryEmit(Unit)
+            if (instance != null) {
+                val intent = Intent(appContext, AlertAlarmService::class.java).apply {
+                    action = ACTION_STOP_TEST_VIBRATION
+                    putExtra(EXTRA_NOTIFY_PHONE, notifyPhone)
+                }
+                appContext.startService(intent)
+            } else if (notifyPhone) {
+                // Best effort direct message if service wasn't alive
+                CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                    try {
+                        val nodes = Wearable.getNodeClient(appContext).connectedNodes.await()
+                        val msgClient = Wearable.getMessageClient(appContext)
+                        for (node in nodes) {
+                            msgClient.sendMessage(node.id, ProtocolConstants.PATH_STOP_TEST_VIBRATION, ByteArray(0)).await()
+                        }
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+        }
+
         fun stopFromPhone(context: Context) {
             val appContext = context.applicationContext
             val shouldCloseUi = _isRinging.value || instance != null || FullScreenAlertActivity.isActive
             _isRinging.value = false
+            WearStateStore.getInstance(appContext).setTestingVibration(false)
             AlertVibrator(appContext).stop()
             val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             nm.cancel(NOTIFICATION_ID)

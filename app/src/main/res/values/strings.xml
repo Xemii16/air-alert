@@ -1,0 +1,198 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Air Alert</string>
+
+    <!-- Common -->
+    <string name="action_back">Back</string>
+    <string name="action_close">Close</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_confirm">Confirm</string>
+    <string name="action_retry">Retry</string>
+    <string name="action_refresh">Refresh</string>
+    <string name="action_connect">Connect</string>
+    <string name="action_get_started">Get started</string>
+    <string name="action_verify_and_save">Verify &amp; save</string>
+    <string name="action_test">Test</string>
+    <string name="action_stop">Stop</string>
+    <string name="action_choose_another_server">Choose another server</string>
+    <string name="action_open_system_settings">Open system settings</string>
+    <string name="action_clear">Clear</string>
+    <string name="action_select">Select</string>
+    <string name="action_remove_region">Remove region (disable alerts)</string>
+
+    <!-- Navigation -->
+    <string name="nav_home">Home</string>
+    <string name="nav_settings">Settings</string>
+
+    <!-- Onboarding: Server Setup -->
+    <string name="setup_title">Setup</string>
+    <string name="setup_subtitle">Add an alert server. The app will send a verification request to confirm it is an authentic Air Alert server.</string>
+    <string name="server_url_label">Server URL</string>
+    <string name="server_url_placeholder">https://air-alert.duckdns.org</string>
+    <string name="server_verifying">Verifying server…</string>
+    <string name="server_verified_format">Verified (%1$d ms, %2$d regions)</string>
+    <string name="server_verify_failed">Server verification failed</string>
+    <string name="server_saved_feedback">Server verified and saved</string>
+    <string name="error_enter_server_url">Enter the alert server URL</string>
+    <string name="error_invalid_url">Invalid URL format</string>
+    <string name="error_server_http_ping">Server returned HTTP %1$d instead of Air Alert (/api/v1/ping)</string>
+    <string name="error_server_http">Server returned HTTP %1$d</string>
+    <string name="error_server_unavailable">Server unavailable. Check the address or choose another server.</string>
+    <string name="error_server_not_json">This is not an Air Alert server (response is not JSON)</string>
+    <string name="error_server_foreign">Verification failed: this is a third-party server, not Air Alert Backend</string>
+    <string name="error_server_not_configured">Alert server is not configured yet</string>
+    <string name="error_regions_forbidden">Access denied (%1$d). Check server API token or settings</string>
+    <string name="error_regions_fallback">Showing compact list of regions: %1$s</string>
+    <string name="error_regions_fallback_generic">Full regions directory is not loaded on the server (check UKRAINE_ALARM_API_TOKEN)</string>
+    <string name="error_server_unavailable_short">Server unavailable</string>
+
+    <!-- Onboarding: Permissions & Battery -->
+    <string name="permissions_title">Permissions &amp; battery</string>
+    <string name="permissions_subtitle">To deliver instant alert notifications, the app needs the following permissions</string>
+    <string name="perm_notifications_title">Notifications</string>
+    <string name="perm_notifications_subtitle">Emergency alert channel is active</string>
+    <string name="perm_battery_title">Unrestricted battery</string>
+    <string name="perm_battery_subtitle">Disable battery optimization for reliable background operation</string>
+    <string name="perm_dnd_title">Override Do Not Disturb</string>
+    <string name="perm_dnd_subtitle">Vibration works even in modes that mute notification sounds</string>
+    <string name="perm_autostart_title">Auto-start</string>
+    <string name="perm_system_section">System permissions</string>
+    <string name="perm_battery_section">Battery &amp; background</string>
+
+    <!-- Home -->
+    <string name="home_title">Air Alert</string>
+    <string name="home_updated_at">Updated at %1$s</string>
+    <string name="home_refresh_cd">Refresh status</string>
+    <string name="home_change_region_cd">Change region</string>
+    <string name="home_no_region_title">No region selected</string>
+    <string name="home_no_region_body">Choose a region to receive alert notifications</string>
+    <string name="home_safe_title">No active alerts</string>
+    <string name="home_safe_body">Everything is calm in your region right now</string>
+    <string name="home_refreshing_title">Updating status</string>
+    <string name="home_refreshing_body">Checking current alerts in your region</string>
+    <string name="home_region_cleared">Region removed — alerts disabled</string>
+    <string name="home_region_selected">Selected region: %1$s</string>
+
+    <!-- Threat labels & instructions -->
+    <string name="threat_missile_title">Missile threat</string>
+    <string name="threat_missile_body">Go to a shelter immediately or follow the two-wall rule</string>
+    <string name="threat_drone_title">Drone threat</string>
+    <string name="threat_drone_body">Move to a safe place and stay away from windows</string>
+    <string name="threat_artillery_title">Artillery threat</string>
+    <string name="threat_artillery_body">Go to a shelter immediately</string>
+    <string name="threat_urban_title">Street fighting threat</string>
+    <string name="threat_urban_body">Stay in a safe place</string>
+    <string name="threat_chemical_title">Chemical hazard</string>
+    <string name="threat_chemical_body">Close windows and doors tightly</string>
+    <string name="threat_nuclear_title">Radiation hazard</string>
+    <string name="threat_nuclear_body">Remain in shelter</string>
+    <string name="threat_all_clear_title">All clear</string>
+    <string name="threat_all_clear_body">Air raid alert has ended</string>
+    <string name="threat_unknown_title">Danger alert</string>
+    <string name="threat_unknown_body">Go to a shelter immediately</string>
+    <string name="level_red_short">Red</string>
+    <string name="level_yellow_short">Yellow</string>
+
+    <!-- Region types -->
+    <string name="region_type_state">Oblast</string>
+    <string name="region_type_district">District</string>
+    <string name="region_type_community">Community</string>
+    <string name="region_type_settlement">Settlement</string>
+    <string name="region_type_city_district">City district</string>
+    <string name="region_type_generic">Region</string>
+
+    <!-- Dialog: Server Unavailable -->
+    <string name="dialog_server_unavailable_title">Server unavailable</string>
+    <string name="dialog_server_unavailable_body">Could not connect to the alert server. Check your connection or choose another server.</string>
+
+    <!-- Region Picker Sheet -->
+    <string name="region_sheet_title">Choose region</string>
+    <string name="region_search_root">Search community or city…</string>
+    <string name="region_search_nested">Search within %1$s…</string>
+    <string name="region_currently_selected">Currently selected</string>
+    <string name="region_all_of">All of %1$s</string>
+    <string name="region_empty_search">Nothing found</string>
+    <string name="region_empty_list">No sub-regions available</string>
+    <string name="region_subcount">%1$s • %2$d sub-regions</string>
+    <string name="region_fallback_warning">Showing a reduced region list. Configure UKRAINE_ALARM_API_TOKEN on the server for districts and communities.</string>
+
+    <!-- Settings Hub -->
+    <string name="settings_title">Settings</string>
+    <string name="settings_section_vibration">Vibration &amp; notifications</string>
+    <string name="settings_vibration_title">Vibration</string>
+    <string name="settings_duration_15s">15s</string>
+    <string name="settings_duration_30s">30s</string>
+    <string name="settings_duration_1m">1 min</string>
+    <string name="settings_duration_2m">2 min</string>
+    <string name="settings_duration_5m">5 min</string>
+    <string name="settings_duration_until_dismiss">Until off</string>
+    <string name="settings_intensity_label">Intensity</string>
+    <string name="settings_intensity_soft">Soft</string>
+    <string name="settings_intensity_medium">Medium</string>
+    <string name="settings_intensity_max">Maximum</string>
+    <string name="settings_alert_notifications_title">Alert notifications</string>
+    <string name="settings_section_watches">Watches</string>
+    <string name="settings_watch_fallback_name">Wear OS</string>
+    <string name="settings_watch_not_connected">Not connected</string>
+    <string name="settings_section_server_app">Server &amp; app</string>
+    <string name="settings_server_title">Alert server</string>
+    <string name="settings_server_not_set">Not configured</string>
+    <string name="settings_server_offline_title">Server connection lost</string>
+    <string name="settings_server_offline_subtitle">Send a notification if the server does not respond for more than 5 min</string>
+    <string name="settings_language_title">Language</string>
+    <string name="settings_about_title">About</string>
+    <string name="settings_version_short">Version %1$s</string>
+    <string name="settings_version_full">Version %1$s (%2$d)</string>
+
+    <!-- Settings: Alert Notifications -->
+    <string name="notif_section_threat_types">Threat types</string>
+    <string name="notif_section_behavior">Modes &amp; behavior</string>
+    <string name="notif_repeat_reminder_title">Repeat reminder</string>
+    <string name="notif_repeat_reminder_subtitle">Repeat the alert every 5 min until dismissed</string>
+
+    <!-- Settings: Watch -->
+    <string name="watch_status_synced">Synced with phone</string>
+    <string name="watch_status_disconnected">Not connected</string>
+    <string name="watch_test_vibration">Test vibration</string>
+    <string name="watch_stop_vibration">Stop</string>
+    <string name="watch_section_alerts">Alerts on watch</string>
+    <string name="watch_show_alerts_title">Show alerts</string>
+    <string name="watch_show_alerts_subtitle">Turn on alert screen and vibration on the watch</string>
+    <string name="watch_only_vibration_title">Vibrate on watch only</string>
+    <string name="watch_only_vibration_subtitle">Do not duplicate vibration on phone when worn</string>
+    <string name="watch_sync_dismiss_title">Synced dismiss</string>
+    <string name="watch_sync_dismiss_subtitle">Stop phone vibration after dismissing on watch</string>
+
+    <!-- Settings: About -->
+    <string name="about_section_info">Info &amp; system</string>
+    <string name="about_watch_app_title">Watch app</string>
+    <string name="about_watch_app_subtitle">%1$s, version %2$s</string>
+    <string name="about_permissions_subtitle">Ensures the app works reliably at all times</string>
+    <string name="about_alert_source_title">Alert source</string>
+    <string name="about_licenses_title">Open source licenses</string>
+
+    <!-- Settings: Licenses -->
+    <string name="licenses_section_android">Android &amp; Kotlin libraries</string>
+    <string name="license_apache_2">Apache License 2.0</string>
+    <string name="license_android_sdk">Android Software Development Kit License</string>
+    <string name="license_apache_summary">Licensed under the Apache License, Version 2.0. You may obtain a copy of the License at http://www.apache.org/licenses/LICENSE-2.0.</string>
+    <string name="license_sdk_summary">Subject to the Android Software Development Kit License Agreement provided by Google LLC.</string>
+
+    <!-- Settings: Language -->
+    <string name="language_section_title">App language</string>
+    <string name="language_uk_primary">Українська</string>
+    <string name="language_uk_secondary">Ukrainian</string>
+    <string name="language_en_primary">English</string>
+    <string name="language_en_secondary">English</string>
+    <string name="language_supporting_note">Changes the app interface language on both your phone and watch</string>
+
+    <!-- Notifications -->
+    <string name="notif_channel_alarm_name">Air Alert Emergency Alarms</string>
+    <string name="notif_channel_alarm_desc">High-priority vibration alerts that bypass Do Not Disturb</string>
+    <string name="notif_channel_normal_name">Air Alert Notifications</string>
+    <string name="notif_channel_normal_desc">Standard alert notifications respecting Do Not Disturb</string>
+    <string name="notif_channel_status_name">Server Connection Status</string>
+    <string name="notif_channel_status_desc">Alerts when the backend server is unreachable for more than 5 minutes</string>
+    <string name="notif_server_offline_title">Alert server unavailable</string>
+    <string name="notif_server_offline_body">No response from the alert server for more than 5 minutes</string>
+</resources>

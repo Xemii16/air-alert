@@ -7,7 +7,8 @@ data class ActiveAlertLevel(
     val alertLevel: DangerLevel = DangerLevel.RED,
     val reason: String = "",
     val createdAt: String = "",
-    val alarmType: String = "AIR"
+    val alarmType: String = "AIR",
+    val regionId: String = ""
 ) {
     fun toJsonObject(): JSONObject {
         return JSONObject().apply {
@@ -15,6 +16,7 @@ data class ActiveAlertLevel(
             put("reason", reason)
             put("createdAt", createdAt)
             put("alarmType", alarmType)
+            if (regionId.isNotBlank()) put("regionId", regionId)
         }
     }
 
@@ -42,11 +44,13 @@ data class ActiveAlertLevel(
                 .trim()
                 .ifBlank { fallbackAlarmType }
                 .uppercase()
+            val regionId = obj.optString("regionId", "").trim()
             return ActiveAlertLevel(
                 alertLevel = level,
                 reason = reason,
                 createdAt = createdAt,
-                alarmType = alarmType
+                alarmType = alarmType,
+                regionId = regionId
             )
         }
 

@@ -10,9 +10,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import ua.alert.shared.AlertEvent
+import ua.alert.shared.AlertPreferences
+import ua.alert.shared.AppLanguage
 import ua.alert.shared.ProtocolConstants
 import ua.alert.shared.ScheduleConfig
 import ua.alert.shared.SelectedRegionConfig
+import ua.alert.shared.WearServerStatus
 
 class PhoneWearMessageSender(private val context: Context) {
 
@@ -51,78 +54,84 @@ class PhoneWearMessageSender(private val context: Context) {
     }
 
     suspend fun syncSchedule(schedule: ScheduleConfig): Boolean = withContext(Dispatchers.IO) {
-        val nodes = getConnectedNodes()
-        if (nodes.isEmpty()) return@withContext false
-
-        val payload = schedule.toJson().toByteArray(Charsets.UTF_8)
-        var anySuccess = false
-
-        for (node in nodes) {
-            try {
-                messageClient.sendMessage(node.id, ProtocolConstants.PATH_SYNC_SCHEDULE, payload).await()
-                Log.d(TAG, "Synced schedule to node: ${node.displayName}")
-                anySuccess = true
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed to sync schedule to node: ${node.id}", e)
-            }
-        }
-        anySuccess
+        sendSimpleMessage(ProtocolConstants.PATH_SYNC_SCHEDULE, schedule.toJson().toByteArray(Charsets.UTF_8))
     }
 
     suspend fun syncSelectedRegion(region: SelectedRegionConfig): Boolean = withContext(Dispatchers.IO) {
-        val nodes = getConnectedNodes()
-        if (nodes.isEmpty()) return@withContext false
-
-        val payload = region.toJson().toByteArray(Charsets.UTF_8)
-        var anySuccess = false
-
-        for (node in nodes) {
-            try {
-                messageClient.sendMessage(node.id, ProtocolConstants.PATH_SYNC_REGION, payload).await()
-                Log.d(TAG, "Synced selected region (${region.activeRegionName}) to node: ${node.displayName}")
-                anySuccess = true
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed to sync region to node: ${node.id}", e)
-            }
-        }
-        anySuccess
+        sendSimpleMessage(ProtocolConstants.PATH_SYNC_REGION, region.toJson().toByteArray(Charsets.UTF_8))
     }
 
     suspend fun syncAlertStatus(event: AlertEvent): Boolean = withContext(Dispatchers.IO) {
         val dataPublished = publishAlertDataItem(event, ACTION_STATUS)
-        val nodes = getConnectedNodes()
-        if (nodes.isEmpty()) return@withContext dataPublished
-
-        val payload = event.toJson().toByteArray(Charsets.UTF_8)
-        var anySuccess = false
-
-        for (node in nodes) {
-            try {
-                messageClient.sendMessage(node.id, ProtocolConstants.PATH_SYNC_STATUS, payload).await()
-                anySuccess = true
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed to sync alert status to node: ${node.id}", e)
-            }
-        }
-        anySuccess || dataPublished
+        val messageSent = sendSimpleMessage(
+            ProtocolConstants.PATH_SYNC_STATUS,
+            event.toJson().toByteArray(Charsets.UTF_8)
+        )
+        messageSent || dataPublished
     }
 
     suspend fun syncSetupState(isConfigured: Boolean): Boolean = withContext(Dispatchers.IO) {
+        sendSimpleMessage(
+            ProtocolConstants.PATH_SYNC_SETUP,
+            isConfigured.toString().toByteArray(Charsets.UTF_8)
+        )
+    }
+
+    suspend fun syncPreferences(prefs: AlertPreferences): Boolean = withContext(Dispatchers.IO) {
+        val json = prefs.toJson()
+        val dataOk = publishStateDataItem(KEY_PREFERENCES_JSON, json)
+        val msgOk = sendSimpleMessage(
+            ProtocolConstants.PATH_SYNC_PREFERENCES,
+            json.toByteArray(Charsets.UTF_8)
+        )
+        msgOk || dataOk
+    }
+
+    suspend fun syncLanguage(language: AppLanguage): Boolean = withContext(Dispatchers.IO) {
+        val dataOk = publishStateDataItem(KEY_LANGUAGE_CODE, language.code)
+        val msgOk = sendSimpleMessage(
+            ProtocolConstants.PATH_SYNC_LANGUAGE,
+            language.code.toByteArray(Charsets.UTF_8)
+        )
+        msgOk || dataOk
+    }
+
+    suspend fun syncServerStatus(status: WearServerStatus): Boolean = withContext(Dispatchers.IO) {
+        val json = status.toJson()
+        val dataOk = publishStateDataItem(KEY_SERVER_STATUS_JSON, json)
+        val msgOk = sendSimpleMessage(
+            ProtocolConstants.PATH_SYNC_SERVER_STATUS,
+            json.toByteArray(Charsets.UTF_8)
+        )
+        msgOk || dataOk
+    }
+
+    suspend fun sendTestVibration(prefs: AlertPreferences): Boolean = withContext(Dispatchers.IO) {
+        sendMessageWithRetry(
+            path = ProtocolConstants.PATH_TEST_VIBRATION,
+            payload = prefs.toJson().toByteArray(Charsets.UTF_8),
+            retryDelaysMs = longArrayOf(300L),
+            label = "test vibration"
+        )
+    }
+
+    suspend fun sendStopTestVibration(): Boolean = withContext(Dispatchers.IO) {
+        sendSimpleMessage(ProtocolConstants.PATH_STOP_TEST_VIBRATION, ByteArray(0))
+    }
+
+    private suspend fun sendSimpleMessage(path: String, payload: ByteArray): Boolean {
         val nodes = getConnectedNodes()
-        if (nodes.isEmpty()) return@withContext false
-
-        val payload = isConfigured.toString().toByteArray(Charsets.UTF_8)
+        if (nodes.isEmpty()) return false
         var anySuccess = false
-
         for (node in nodes) {
             try {
-                messageClient.sendMessage(node.id, ProtocolConstants.PATH_SYNC_SETUP, payload).await()
+                messageClient.sendMessage(node.id, path, payload).await()
                 anySuccess = true
             } catch (e: Exception) {
-                Log.e(TAG, "Failed to sync setup state to node: ${node.id}", e)
+                Log.w(TAG, "Failed sending $path to ${node.id}: ${e.message}")
             }
         }
-        anySuccess
+        return anySuccess
     }
 
     private suspend fun sendMessageWithRetry(
@@ -171,12 +180,29 @@ class PhoneWearMessageSender(private val context: Context) {
         }
     }
 
+    private suspend fun publishStateDataItem(key: String, value: String): Boolean {
+        return try {
+            val putRequest = PutDataMapRequest.create(ProtocolConstants.PATH_DATA_STATE).apply {
+                dataMap.putString(key, value)
+                dataMap.putLong(KEY_UPDATED_AT, System.currentTimeMillis())
+            }.asPutDataRequest().setUrgent()
+            dataClient.putDataItem(putRequest).await()
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to publish state DataItem ($key): ${e.message}")
+            false
+        }
+    }
+
     companion object {
         private const val TAG = "PhoneWearMessageSender"
         const val KEY_ALERT_JSON = "alert_json"
         const val KEY_ACTION_TYPE = "action_type"
         const val KEY_EVENT_ID = "event_id"
         const val KEY_UPDATED_AT = "updated_at"
+        const val KEY_PREFERENCES_JSON = "preferences_json"
+        const val KEY_LANGUAGE_CODE = "language_code"
+        const val KEY_SERVER_STATUS_JSON = "server_status_json"
         const val ACTION_TRIGGER = "trigger"
         const val ACTION_STATUS = "status"
     }

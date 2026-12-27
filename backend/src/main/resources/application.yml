@@ -25,3 +25,19 @@ ukrainealarm:
 
 firebase:
   credentials-path: ${FIREBASE_CREDENTIALS_PATH:}
+
+airalert:
+  email:
+    enabled: ${ALERT_EMAIL_ENABLED:false}
+    test-endpoint-enabled: ${ALERT_EMAIL_TEST_ENDPOINT_ENABLED:false}
+    from: ${ALERT_EMAIL_FROM:}
+    to: ${ALERT_EMAIL_TO:}
+    subject-prefix: ${ALERT_EMAIL_SUBJECT_PREFIX:[Air Alert Backend]}
+    cooldown-minutes: ${ALERT_EMAIL_COOLDOWN_MINUTES:15}
+    smtp:
+      host: ${ALERT_EMAIL_SMTP_HOST:smtp.gmail.com}
+      port: ${ALERT_EMAIL_SMTP_PORT:587}
+      username: ${ALERT_EMAIL_SMTP_USERNAME:}
+      password: ${ALERT_EMAIL_SMTP_PASSWORD:}
+      starttls: ${ALERT_EMAIL_SMTP_STARTTLS:true}
+      ssl: ${ALERT_EMAIL_SMTP_SSL:false}

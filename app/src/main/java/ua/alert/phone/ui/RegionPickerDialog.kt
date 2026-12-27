@@ -1,6 +1,7 @@
 package ua.alert.phone.ui
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,35 +16,31 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.LocationOn
-import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ListItem
-import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -53,13 +50,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import ua.alert.phone.R
+import ua.alert.phone.i18n.localizedRegionTypeLabel
 import ua.alert.phone.network.RegionsSourceState
+import ua.alert.phone.ui.theme.rememberSettingsSemanticColors
 import ua.alert.shared.RegionNode
 import ua.alert.shared.SelectedRegionConfig
-import ua.alert.shared.regionTypeUkrainianLabel
 
 private data class SearchRegionMatch(
     val path: List<RegionNode>
@@ -78,16 +79,13 @@ fun RegionPickerDialog(
     onDismiss: () -> Unit,
     onRegionSelected: (SelectedRegionConfig) -> Unit
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val context = LocalContext.current
+    val semanticColors = rememberSettingsSemanticColors()
 
-    var browsingPath by remember(regionsTree) {
+    var browsingPath by remember { mutableStateOf<List<RegionNode>>(emptyList()) }
+    var pendingSelectionPath by remember(regionsTree) {
         val found = findPathInTree(regionsTree, currentRegion.activeRegionId)
-        val initial = when {
-            found.isEmpty() -> emptyList()
-            found.last().regionChildIds.isNotEmpty() -> found
-            else -> found.dropLast(1)
-        }
-        mutableStateOf(initial)
+        mutableStateOf<List<RegionNode>?>(found.takeIf { it.isNotEmpty() })
     }
     var searchQuery by remember { mutableStateOf("") }
 
@@ -102,42 +100,46 @@ fun RegionPickerDialog(
         if (trimmedQuery.isEmpty()) emptyList() else flattenMatches(regionsTree, trimmedQuery)
     }
 
+    val pendingActiveId = pendingSelectionPath?.lastOrNull()?.regionId
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .fillMaxHeight(0.88f)
-                .padding(horizontal = 20.dp)
+                .fillMaxHeight(0.84f)
+                .padding(horizontal = 24.dp)
         ) {
-            // Sheet Title
+            // Sheet Header (Back arrow + Title) — matches Figma 06/07
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Регіон оповіщення",
-                        style = MaterialTheme.typography.headlineSmall
-                    )
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        text = browsingPath.takeIf { it.isNotEmpty() }
-                            ?.joinToString(" • ") { it.regionName }
-                            ?: currentRegion.fullBreadcrumb.ifBlank { "Оберіть область, район або громаду" },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                IconButton(
+                    onClick = {
+                        when {
+                            isSearching -> searchQuery = ""
+                            browsingPath.isNotEmpty() -> browsingPath = browsingPath.dropLast(1)
+                            else -> onDismiss()
+                        }
+                    }
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = stringResource(R.string.action_back),
+                        tint = MaterialTheme.colorScheme.onSurface
                     )
                 }
-                IconButton(onClick = onDismiss) {
-                    Icon(Icons.Rounded.Close, contentDescription = "Закрити")
-                }
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = stringResource(R.string.region_sheet_title),
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
             }
 
             if (!regionsSource.isLiveFromApi && !regionsSource.isLoading) {
@@ -162,12 +164,12 @@ fun RegionPickerDialog(
                         Spacer(Modifier.width(8.dp))
                         Text(
                             text = regionsSource.errorMessage
-                                ?: "Завантажено скорочений список областей. Для вибору районів і громад налаштуйте UKRAINE_ALARM_API_TOKEN на сервері.",
+                                ?: stringResource(R.string.region_fallback_warning),
                             style = MaterialTheme.typography.bodySmall,
                             modifier = Modifier.weight(1f)
                         )
                         TextButton(onClick = onRetryLoadRegions) {
-                            Text("Оновити")
+                            Text(stringResource(R.string.action_refresh))
                         }
                     }
                 }
@@ -175,136 +177,105 @@ fun RegionPickerDialog(
 
             Spacer(Modifier.height(10.dp))
 
-            // Interactive Breadcrumb Bar across all hierarchy levels
-            LazyRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                item(key = "root_ukraine") {
-                    val isRootSelected = browsingPath.isEmpty() && !isSearching
-                    Surface(
-                        shape = RoundedCornerShape(100.dp),
-                        color = if (isRootSelected) {
-                            MaterialTheme.colorScheme.primaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.surfaceContainerHigh
-                        },
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(100.dp))
-                            .clickable {
-                                browsingPath = emptyList()
-                                searchQuery = ""
-                            }
-                    ) {
-                        Text(
-                            text = "Україна",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = if (isRootSelected) FontWeight.Bold else FontWeight.Medium,
-                            color = if (isRootSelected) {
-                                MaterialTheme.colorScheme.onPrimaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.onSurface
-                            },
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
-                        )
-                    }
-                }
+            // Rounded Search Bar (Figma 06/07)
+            val parentName = browsingPath.lastOrNull()?.regionName
+            val placeholder = if (parentName != null) {
+                stringResource(R.string.region_search_nested, parentName)
+            } else {
+                stringResource(R.string.region_search_root)
+            }
 
-                itemsIndexed(browsingPath, key = { idx, item -> "${idx}_${item.regionId}" }) { idx, node ->
-                    val isTail = idx == browsingPath.lastIndex && !isSearching
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+            TextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                placeholder = {
+                    Text(
+                        text = placeholder,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                },
+                trailingIcon = {
+                    if (searchQuery.isNotEmpty()) {
+                        IconButton(onClick = { searchQuery = "" }) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = stringResource(R.string.action_clear)
+                            )
+                        }
+                    }
+                },
+                singleLine = true,
+                shape = CircleShape,
+                colors = TextFieldDefaults.colors(
+                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    focusedIndicatorColor = Color.Transparent,
+                    unfocusedIndicatorColor = Color.Transparent,
+                    disabledIndicatorColor = Color.Transparent
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp)
+            )
+
+            // Current Region Card on root (Figma 06)
+            if (!isSearching && browsingPath.isEmpty() && !currentRegion.isEmpty) {
+                Spacer(Modifier.height(14.dp))
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                            imageVector = Icons.Rounded.LocationOn,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier.size(20.dp)
                         )
-                        Spacer(Modifier.width(4.dp))
-                        Surface(
-                            shape = RoundedCornerShape(100.dp),
-                            color = if (isTail) {
-                                MaterialTheme.colorScheme.primaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.surfaceContainerHigh
-                            },
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(100.dp))
-                                .clickable {
-                                    browsingPath = browsingPath.take(idx + 1)
-                                    searchQuery = ""
-                                }
-                        ) {
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = node.regionName,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = if (isTail) FontWeight.Bold else FontWeight.Medium,
-                                color = if (isTail) {
-                                    MaterialTheme.colorScheme.onPrimaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.onSurface
-                                },
+                                text = currentRegion.activeRegionName,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = stringResource(R.string.region_currently_selected),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+                            )
+                        }
+                        IconButton(onClick = onClearRegion) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = stringResource(R.string.action_remove_region)
                             )
                         }
                     }
                 }
             }
 
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(14.dp))
 
-            // Global Search Field across entire hierarchy
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                placeholder = { Text("Пошук області, району, Луцька…") },
-                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-                trailingIcon = {
-                    if (searchQuery.isNotEmpty()) {
-                        IconButton(onClick = { searchQuery = "" }) {
-                            Icon(Icons.Rounded.Close, contentDescription = "Очистити")
-                        }
-                    }
-                },
-                singleLine = true,
-                shape = CircleShape,
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    focusedBorderColor = MaterialTheme.colorScheme.primary,
-                    unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
-                ),
-                modifier = Modifier.fillMaxWidth()
-            )
-
-            // Quick confirmation at current level without descending further
-            if (!isSearching && browsingPath.isNotEmpty()) {
-                val activeNode = browsingPath.last()
-                Spacer(Modifier.height(10.dp))
-                FilledTonalButton(
-                    onClick = { onRegionSelected(SelectedRegionConfig.fromPath(browsingPath)) },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp)
-                ) {
-                    Icon(
-                        Icons.Rounded.CheckCircle,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(Modifier.size(8.dp))
-                    Text(
-                        text = "Обрати цей рівень: ${activeNode.regionName}",
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-
-            Spacer(Modifier.height(10.dp))
-
-            // LoadingIndicator, Global Search Matches, or Current Depth List
+            // Main Segmented Region List
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -316,7 +287,7 @@ fun RegionPickerDialog(
                     }
                     isSearching && searchMatches.isEmpty() -> {
                         Text(
-                            text = "Нічого не знайдено",
+                            text = stringResource(R.string.region_empty_search),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.align(Alignment.Center)
@@ -324,7 +295,7 @@ fun RegionPickerDialog(
                     }
                     !isSearching && currentLevelList.isEmpty() -> {
                         Text(
-                            text = "Немає підпорядкованих регіонів",
+                            text = stringResource(R.string.region_empty_list),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.align(Alignment.Center)
@@ -332,7 +303,7 @@ fun RegionPickerDialog(
                     }
                     isSearching -> {
                         LazyColumn(
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
                             contentPadding = PaddingValues(bottom = 12.dp)
                         ) {
                             itemsIndexed(
@@ -341,183 +312,100 @@ fun RegionPickerDialog(
                             ) { index, match ->
                                 val node = match.node
                                 val hasChildren = node.regionChildIds.isNotEmpty()
-                                val isSelected = currentRegion.activeRegionId == node.regionId
-                                val itemShape = groupedItemShape(index, searchMatches.size)
-                                val parentPathText = match.path.dropLast(1).joinToString(" • ") { it.regionName }
-                                val typeLabel = regionTypeUkrainianLabel(node.regionType)
-                                val supportingText = if (parentPathText.isNotEmpty()) {
-                                    "$typeLabel • $parentPathText"
+                                val isSelected = pendingActiveId == node.regionId
+                                val shape = if (isSelected) {
+                                    RoundedCornerShape(24.dp)
                                 } else {
-                                    typeLabel
+                                    segmentedRowShape(index, searchMatches.size)
                                 }
+                                val parentText = match.path.dropLast(1).joinToString(" • ") { it.regionName }
+                                val typeLabel = localizedRegionTypeLabel(context, node.regionType)
+                                val subtitle = if (parentText.isNotEmpty()) "$typeLabel • $parentText" else typeLabel
 
-                                Surface(
-                                    shape = itemShape,
-                                    color = if (isSelected) {
-                                        MaterialTheme.colorScheme.primaryContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.surfaceContainerHigh
-                                    },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(itemShape)
-                                        .clickable {
-                                            if (hasChildren) {
-                                                browsingPath = match.path
-                                                searchQuery = ""
-                                            } else {
-                                                onRegionSelected(SelectedRegionConfig.fromPath(match.path))
-                                            }
+                                RegionRowItem(
+                                    title = node.regionName,
+                                    subtitle = subtitle,
+                                    isSelected = isSelected,
+                                    hasChildren = hasChildren,
+                                    checkColor = semanticColors.statusGreen,
+                                    shape = shape,
+                                    onClick = {
+                                        if (hasChildren) {
+                                            browsingPath = match.path
+                                            searchQuery = ""
+                                        } else {
+                                            pendingSelectionPath = match.path
                                         }
-                                ) {
-                                    ListItem(
-                                        headlineContent = {
-                                            Text(
-                                                text = node.regionName,
-                                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
-                                            )
-                                        },
-                                        supportingContent = {
-                                            Text(
-                                                text = supportingText,
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        },
-                                        leadingContent = {
-                                            Icon(
-                                                imageVector = if (match.path.size == 1) {
-                                                    Icons.Rounded.Public
-                                                } else {
-                                                    Icons.Rounded.LocationOn
-                                                },
-                                                contentDescription = null,
-                                                tint = if (isSelected) {
-                                                    MaterialTheme.colorScheme.onPrimaryContainer
-                                                } else {
-                                                    MaterialTheme.colorScheme.primary
-                                                }
-                                            )
-                                        },
-                                        trailingContent = {
-                                            if (hasChildren) {
-                                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                                    TextButton(
-                                                        onClick = {
-                                                            onRegionSelected(SelectedRegionConfig.fromPath(match.path))
-                                                        },
-                                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                                                    ) {
-                                                        Text("Обрати", style = MaterialTheme.typography.labelMedium)
-                                                    }
-                                                    Icon(
-                                                        Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                                                        contentDescription = null
-                                                    )
-                                                }
-                                            } else if (isSelected) {
-                                                Icon(
-                                                    Icons.Rounded.CheckCircle,
-                                                    contentDescription = null,
-                                                    tint = MaterialTheme.colorScheme.primary
-                                                )
-                                            }
-                                        },
-                                        colors = ListItemDefaults.colors(
-                                            containerColor = Color.Transparent
-                                        )
-                                    )
-                                }
+                                    },
+                                    onQuickSelect = if (hasChildren) {
+                                        { pendingSelectionPath = match.path }
+                                    } else {
+                                        null
+                                    }
+                                )
                             }
                         }
                     }
                     else -> {
                         AnimatedContent(
-                            targetState = browsingPath.size to currentLevelList,
+                            targetState = browsingPath,
                             label = "region_step"
-                        ) { (_, nodes) ->
+                        ) { stepPath ->
+                            val parentNode = stepPath.lastOrNull()
+                            val nodes = parentNode?.regionChildIds ?: regionsTree
+                            val showAllOfParent = parentNode != null
+                            val totalItems = nodes.size + if (showAllOfParent) 1 else 0
+
                             LazyColumn(
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
                                 contentPadding = PaddingValues(bottom = 12.dp)
                             ) {
-                                itemsIndexed(nodes, key = { _, item -> item.regionId }) { index, node ->
-                                    val isSelected = currentRegion.activeRegionId == node.regionId
-                                    val itemShape = groupedItemShape(index, nodes.size)
-                                    val hasChildren = node.regionChildIds.isNotEmpty()
-                                    val typeLabel = regionTypeUkrainianLabel(node.regionType)
-                                    val supportingText = if (hasChildren) {
-                                        "$typeLabel • ${node.regionChildIds.size} підпорядкованих"
+                                if (parentNode != null) {
+                                    val isParentSelected = pendingActiveId == parentNode.regionId
+                                    val shape = if (isParentSelected) {
+                                        RoundedCornerShape(24.dp)
                                     } else {
-                                        typeLabel
+                                        segmentedRowShape(0, totalItems)
                                     }
-
-                                    Surface(
-                                        shape = itemShape,
-                                        color = if (isSelected) {
-                                            MaterialTheme.colorScheme.primaryContainer
-                                        } else {
-                                            MaterialTheme.colorScheme.surfaceContainerHigh
-                                        },
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(itemShape)
-                                            .clickable {
-                                                val nextPath = browsingPath + node
-                                                if (hasChildren) {
-                                                    browsingPath = nextPath
-                                                } else {
-                                                    onRegionSelected(SelectedRegionConfig.fromPath(nextPath))
-                                                }
-                                            }
-                                    ) {
-                                        ListItem(
-                                            headlineContent = {
-                                                Text(
-                                                    text = node.regionName,
-                                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
-                                                )
-                                            },
-                                            supportingContent = {
-                                                Text(
-                                                    text = supportingText,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                            },
-                                            leadingContent = {
-                                                Icon(
-                                                    imageVector = if (browsingPath.isEmpty()) {
-                                                        Icons.Rounded.Public
-                                                    } else {
-                                                        Icons.Rounded.LocationOn
-                                                    },
-                                                    contentDescription = null,
-                                                    tint = if (isSelected) {
-                                                        MaterialTheme.colorScheme.onPrimaryContainer
-                                                    } else {
-                                                        MaterialTheme.colorScheme.primary
-                                                    }
-                                                )
-                                            },
-                                            trailingContent = {
-                                                if (hasChildren) {
-                                                    Icon(
-                                                        Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                                                        contentDescription = null
-                                                    )
-                                                } else if (isSelected) {
-                                                    Icon(
-                                                        Icons.Rounded.CheckCircle,
-                                                        contentDescription = null,
-                                                        tint = MaterialTheme.colorScheme.primary
-                                                    )
-                                                }
-                                            },
-                                            colors = ListItemDefaults.colors(
-                                                containerColor = Color.Transparent
-                                            )
+                                    item(key = "all_of_${parentNode.regionId}") {
+                                        RegionRowItem(
+                                            title = stringResource(R.string.region_all_of, parentNode.regionName),
+                                            subtitle = null,
+                                            isSelected = isParentSelected,
+                                            hasChildren = false,
+                                            checkColor = semanticColors.statusGreen,
+                                            shape = shape,
+                                            onClick = { pendingSelectionPath = stepPath }
                                         )
                                     }
+                                }
+
+                                itemsIndexed(nodes, key = { idx, item -> "${idx}_${item.regionId}" }) { idx, node ->
+                                    val visualIndex = idx + if (showAllOfParent) 1 else 0
+                                    val hasChildren = node.regionChildIds.isNotEmpty()
+                                    val isSelected = pendingActiveId == node.regionId
+                                    val shape = if (isSelected) {
+                                        RoundedCornerShape(24.dp)
+                                    } else {
+                                        segmentedRowShape(visualIndex, totalItems)
+                                    }
+
+                                    RegionRowItem(
+                                        title = node.regionName,
+                                        subtitle = null,
+                                        isSelected = isSelected,
+                                        hasChildren = hasChildren,
+                                        checkColor = semanticColors.statusGreen,
+                                        shape = shape,
+                                        onClick = {
+                                            val nextPath = stepPath + node
+                                            if (hasChildren) {
+                                                browsingPath = nextPath
+                                            } else {
+                                                pendingSelectionPath = nextPath
+                                            }
+                                        }
+                                    )
                                 }
                             }
                         }
@@ -525,40 +413,135 @@ fun RegionPickerDialog(
                 }
             }
 
-            // Bottom confirm bar when inside a region
-            if (browsingPath.isNotEmpty()) {
-                Row(
+            // Bottom Confirm pill button (Figma 07 — shown when a selection is pending/changed)
+            val pending = pendingSelectionPath
+            if (pending != null && (browsingPath.isNotEmpty() || pending.lastOrNull()?.regionId != currentRegion.activeRegionId)) {
+                Button(
+                    onClick = { onRegionSelected(SelectedRegionConfig.fromPath(pending)) },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    FilledTonalButton(
-                        onClick = onDismiss,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text("Скасувати")
-                    }
-                    Button(
-                        onClick = { onRegionSelected(SelectedRegionConfig.fromPath(browsingPath)) },
-                        modifier = Modifier.weight(1.4f)
-                    ) {
-                        Text("Підтвердити")
-                    }
-                }
-            }
-            if (!currentRegion.isEmpty) {
-                TextButton(
-                    onClick = onClearRegion,
-                    modifier = Modifier
-                        .align(Alignment.CenterHorizontally)
-                        .padding(bottom = 8.dp)
+                        .padding(top = 8.dp, bottom = 16.dp)
+                        .height(56.dp),
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    )
                 ) {
                     Text(
-                        text = "Прибрати регіон (без сповіщень)",
-                        color = MaterialTheme.colorScheme.error
+                        text = stringResource(R.string.action_confirm),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Medium
                     )
                 }
+            } else {
+                Spacer(Modifier.height(16.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun RegionRowItem(
+    title: String,
+    subtitle: String?,
+    isSelected: Boolean,
+    hasChildren: Boolean,
+    checkColor: Color,
+    shape: RoundedCornerShape,
+    onClick: () -> Unit,
+    onQuickSelect: (() -> Unit)? = null
+) {
+    val containerColor = if (isSelected) {
+        MaterialTheme.colorScheme.primaryContainer
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerHigh
+    }
+    val contentColor = if (isSelected) {
+        MaterialTheme.colorScheme.onPrimaryContainer
+    } else {
+        MaterialTheme.colorScheme.onSurface
+    }
+
+    Surface(
+        shape = shape,
+        color = containerColor,
+        contentColor = contentColor,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp, vertical = 16.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (isSelected) {
+                Icon(
+                    imageVector = Icons.Rounded.LocationOn,
+                    contentDescription = null,
+                    tint = contentColor,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(Modifier.width(12.dp))
+            }
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (!subtitle.isNullOrBlank()) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = contentColor.copy(alpha = 0.72f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            if (hasChildren && onQuickSelect != null) {
+                TextButton(
+                    onClick = onQuickSelect,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.action_select),
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                }
+            }
+
+            if (isSelected) {
+                Box(
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .background(Color.Transparent),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.CheckCircle,
+                        contentDescription = null,
+                        tint = checkColor,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            } else if (hasChildren) {
+                Icon(
+                    imageVector = Icons.Rounded.ChevronRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp)
+                )
             }
         }
     }
@@ -599,11 +582,11 @@ private fun flattenMatches(
     return results
 }
 
-private fun groupedItemShape(index: Int, totalCount: Int): RoundedCornerShape {
+private fun segmentedRowShape(index: Int, totalCount: Int): RoundedCornerShape {
     return when {
-        totalCount == 1 -> RoundedCornerShape(20.dp)
-        index == 0 -> RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 6.dp, bottomEnd = 6.dp)
-        index == totalCount - 1 -> RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp, bottomStart = 20.dp, bottomEnd = 20.dp)
-        else -> RoundedCornerShape(6.dp)
+        totalCount <= 1 -> RoundedCornerShape(20.dp)
+        index == 0 -> RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 4.dp, bottomEnd = 4.dp)
+        index == totalCount - 1 -> RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp, bottomStart = 20.dp, bottomEnd = 20.dp)
+        else -> RoundedCornerShape(4.dp)
     }
 }
